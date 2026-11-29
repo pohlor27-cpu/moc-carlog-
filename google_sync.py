@@ -7,6 +7,10 @@ import database
 logger = logging.getLogger("google_sync")
 
 import os
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
+
+BANGKOK_TZ = ZoneInfo("Asia/Bangkok")
 
 def get_google_sheets_url():
     """Retrieve configured Google Apps Script Webhook URL from environment or database settings."""
@@ -114,11 +118,24 @@ def full_backup_to_sheets():
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
+def _parse_iso_to_bangkok(iso_str: str):
+    """Parse an ISO timestamp string (handling UTC 'Z' or offset) and convert to Asia/Bangkok."""
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            return dt.astimezone(BANGKOK_TZ)
+        return dt
+    except Exception:
+        return None
+
 def sanitize_date_str(d_str: str) -> str:
     if not d_str:
         return ""
     d_str = str(d_str).strip()
     if "T" in d_str:
+        dt = _parse_iso_to_bangkok(d_str)
+        if dt is not None:
+            return dt.strftime("%Y-%m-%d")
         return d_str.split("T")[0]
     return d_str
 
@@ -127,6 +144,9 @@ def sanitize_time_str(t_str: str) -> str:
         return ""
     t_str = str(t_str).strip()
     if "T" in t_str:
+        dt = _parse_iso_to_bangkok(t_str)
+        if dt is not None:
+            return dt.strftime("%H:%M")
         part = t_str.split("T")[1]
         return part[:5]
     if len(t_str) > 5 and ":" in t_str:
