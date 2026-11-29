@@ -648,16 +648,21 @@ def get_trips(vehicle_id: Optional[int] = None, month: Optional[str] = None):
         query += " AND t.depart_date LIKE ?"
         params.append(f"{month}%")
         
-    query += " ORDER BY t.depart_date DESC, t.depart_time DESC, t.id DESC"
+    query += " ORDER BY t.depart_date ASC, t.depart_time ASC, t.depart_mileage ASC, t.id ASC"
     
     cursor.execute(query, params)
     trips = []
+    seq_counter = {}
     for row in cursor.fetchall():
         trip = dict(row)
+        seq_key = (trip["vehicle_id"], trip.get("month_year") or (trip.get("depart_date") or "")[:7])
+        seq_counter[seq_key] = seq_counter.get(seq_key, 0) + 1
+        trip["trip_number"] = seq_counter[seq_key]
         is_ad_hoc = (trip["driver_id"] != trip.get("primary_driver_id"))
         trip["is_ad_hoc"] = is_ad_hoc
         trip["driver_name"] = f"{trip['base_driver_name']} (ผู้ขับขี่เฉพาะกิจ)" if is_ad_hoc else trip['base_driver_name']
         trips.append(trip)
+    trips.reverse()
     conn.close()
     return {"trips": trips}
 
@@ -786,13 +791,14 @@ def get_form4_report(vehicle_id: int, month: str):
         FROM trips t
         JOIN drivers d ON t.driver_id = d.id
         WHERE t.vehicle_id = ? AND t.depart_date LIKE ?
-        ORDER BY t.depart_date ASC, t.depart_time ASC, t.id ASC
+        ORDER BY t.depart_date ASC, t.depart_time ASC, t.depart_mileage ASC, t.id ASC
     """, (vehicle_id, f"{month}%"))
     
     trips = []
     primary_driver_id = vehicle["primary_driver_id"] if "primary_driver_id" in vehicle.keys() else 1
-    for row in cursor.fetchall():
+    for idx, row in enumerate(cursor.fetchall(), start=1):
         t = dict(row)
+        t["trip_number"] = idx
         is_ad_hoc = (t["driver_id"] != primary_driver_id)
         t["is_ad_hoc"] = is_ad_hoc
         t["driver_name"] = f"{t['base_driver_name']} (ผู้ขับขี่เฉพาะกิจ)" if is_ad_hoc else t['base_driver_name']
