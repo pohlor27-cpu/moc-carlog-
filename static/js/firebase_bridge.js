@@ -117,22 +117,89 @@
             }
         }
 
+        // Helper: ดึงข้อมูลรถและคนขับเพื่อ enrich รายการเดินทาง
+        async function getVehicleAndDriverMaps() {
+            const [vSnap, dSnap] = await Promise.all([
+                fbDb.collection("vehicles").get(),
+                fbDb.collection("drivers").get()
+            ]);
+            const vMap = {};
+            vSnap.forEach(doc => {
+                const v = doc.data();
+                vMap[String(v.id)] = v;
+            });
+            const dMap = {};
+            dSnap.forEach(doc => {
+                const d = doc.data();
+                dMap[String(d.id)] = d;
+            });
+            return { vMap, dMap };
+        }
+
+        async function enrichTrips(trips) {
+            if (!trips || trips.length === 0) return [];
+            const { vMap, dMap } = await getVehicleAndDriverMaps();
+            return trips.map(t => {
+                const v = vMap[String(t.vehicle_id)] || {};
+                const d = dMap[String(t.driver_id)] || {};
+                const baseDriver = d.name || t.base_driver_name || t.driver_name || "-";
+                const primaryDriverId = v.primary_driver_id || t.vehicle_id;
+                const isAdHoc = Number(t.driver_id) !== Number(primaryDriverId);
+                return {
+                    ...t,
+                    license_plate: v.license_plate || t.license_plate || "-",
+                    vehicle_model: v.model || t.vehicle_model || "",
+                    primary_driver_id: primaryDriverId,
+                    base_driver_name: baseDriver,
+                    is_ad_hoc: isAdHoc,
+                    driver_name: isAdHoc ? `${baseDriver} (ผู้ขับขี่เฉพาะกิจ)` : baseDriver
+                };
+            });
+        }
+
+        async function syncVehicleMileage(vehicleId) {
+            const vId = parseInt(vehicleId);
+            if (!vId) return;
+            const snap = await fbDb.collection("trips").where("vehicle_id", "==", vId).get();
+            let maxMileage = 0;
+            snap.forEach(doc => {
+                const t = doc.data();
+                const m = Math.max(parseInt(t.arrive_mileage || 0), parseInt(t.depart_mileage || 0));
+                if (m > maxMileage) maxMileage = m;
+            });
+            if (maxMileage > 0) {
+                await fbDb.collection("vehicles").doc(String(vId)).set({
+                    current_mileage: maxMileage
+                }, { merge: true });
+            }
+        }
+
         // 3. Drivers Endpoints
         if (path === "/api/drivers") {
-            const snap = await fbDb.collection("drivers").where("is_active", "==", true).get();
+            const snap = await fbDb.collection("drivers").get();
             let drivers = [];
-            snap.forEach(d => drivers.push(d.data()));
+            snap.forEach(d => {
+                const item = d.data();
+                if (item.is_active === true || item.is_active === 1 || item.is_active === undefined) {
+                    drivers.push(item);
+                }
+            });
             drivers.sort((a, b) => a.id - b.id);
-            return mockResponse(drivers);
+            return mockResponse({ drivers: drivers });
         }
 
         // 4. Vehicles Endpoints
         if (path === "/api/vehicles") {
-            const snap = await fbDb.collection("vehicles").where("is_active", "==", true).get();
+            const snap = await fbDb.collection("vehicles").get();
             let vehicles = [];
-            snap.forEach(d => vehicles.push(d.data()));
+            snap.forEach(d => {
+                const item = d.data();
+                if (item.is_active === true || item.is_active === 1 || item.is_active === undefined) {
+                    vehicles.push(item);
+                }
+            });
             vehicles.sort((a, b) => a.id - b.id);
-            return mockResponse(vehicles);
+            return mockResponse({ vehicles: vehicles });
         }
 
         const vehicleMatch = path.match(/^\/api\/vehicles\/(\d+)$/);
@@ -150,7 +217,8 @@
             let trips = [];
             snap.forEach(d => trips.push(d.data()));
             trips.sort((a, b) => b.id - a.id);
-            return mockResponse(trips);
+            trips = await enrichTrips(trips);
+            return mockResponse({ active_trips: trips });
         }
 
         // 6. Trips: Departure (บันทึกเวลาออก)
@@ -244,7 +312,7 @@
                 fuel_cost: fuel_cost,
                 fuel_station: fuel_station,
                 fuel_receipt_no: fuel_receipt_no,
-                status: "arrived",
+                status: "completed",
                 updated_at: new Date().toISOString()
             };
             if (approver) updateData.approver = approver;
@@ -254,19 +322,84 @@
 
             // อัปเดตเลขไมล์รถ
             if (trip.vehicle_id) {
-                await fbDb.collection("vehicles").doc(String(trip.vehicle_id)).set({
-                    current_mileage: arrive_mileage
-                }, { merge: true });
+                await syncVehicleMileage(trip.vehicle_id);
             }
 
             return mockResponse({
+                status: "success",
                 success: true,
                 message: `บันทึกการเดินทางกลับเรียบร้อย รวมระยะทาง ${distance_km} กม.`,
                 distance_km: distance_km
             });
         }
 
-        // 8. Trips: Get single trip or Delete
+        // 7b. Trips: Manual Full Entry (กรอกเองทั้งเที่ยวในครั้งเดียว)
+        if (path === "/api/trips/manual" && method === "POST") {
+            const formData = options.body instanceof FormData ? options.body : new FormData();
+            const vehicle_id = parseInt(formData.get("vehicle_id") || "1");
+            const driver_id = parseInt(formData.get("driver_id") || "1");
+            const depart_date = formData.get("depart_date") || new Date().toISOString().slice(0, 10);
+            const depart_time = formData.get("depart_time") || "";
+            const depart_mileage = parseInt(formData.get("depart_mileage") || "0");
+            const destination = formData.get("destination") || "";
+            const approver = formData.get("approver") || "";
+            const arrive_date = formData.get("arrive_date") || depart_date;
+            const arrive_time = formData.get("arrive_time") || "";
+            const arrive_mileage = parseInt(formData.get("arrive_mileage") || "0");
+            const fuel_liters = parseFloat(formData.get("fuel_liters") || "0.0");
+            const fuel_authorizer = formData.get("fuel_authorizer") || "";
+            const notes = formData.get("notes") || "";
+            const month_year = depart_date.slice(0, 7) || new Date().toISOString().slice(0, 7);
+
+            const allSnap = await fbDb.collection("trips").get();
+            let maxId = 0;
+            let monthCount = 0;
+            allSnap.forEach(d => {
+                const t = d.data();
+                if (t.id > maxId) maxId = t.id;
+                if (t.vehicle_id === vehicle_id && t.month_year === month_year) monthCount++;
+            });
+
+            const newId = maxId + 1;
+            const trip_number = monthCount + 1;
+            const distance_km = Math.max(0, arrive_mileage - depart_mileage);
+
+            const newTrip = {
+                id: newId,
+                vehicle_id,
+                driver_id,
+                trip_number,
+                month_year,
+                depart_date,
+                depart_time,
+                depart_mileage,
+                destination,
+                approver,
+                arrive_date,
+                arrive_time,
+                arrive_mileage,
+                distance_km,
+                fuel_liters,
+                fuel_cost: 0,
+                fuel_authorizer,
+                status: "completed",
+                notes,
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString()
+            };
+
+            await fbDb.collection("trips").doc(String(newId)).set(newTrip);
+            await syncVehicleMileage(vehicle_id);
+
+            return mockResponse({
+                status: "success",
+                trip_id: newId,
+                trip_number: trip_number,
+                distance_km: distance_km
+            });
+        }
+
+        // 8. Trips: Get single trip, Update (PUT), or Delete
         const singleTripMatch = path.match(/^\/api\/trips\/(\d+)$/);
         if (singleTripMatch) {
             const tripId = singleTripMatch[1];
@@ -275,9 +408,77 @@
                 if (!doc.exists) return mockResponse({ detail: "Trip not found" }, 404);
                 return mockResponse(doc.data());
             }
+            if (method === "PUT") {
+                const tripRef = fbDb.collection("trips").doc(tripId);
+                const tripDoc = await tripRef.get();
+                if (!tripDoc.exists) {
+                    return mockResponse({ detail: "Trip not found" }, 404);
+                }
+                const oldTrip = tripDoc.data();
+                const formData = options.body instanceof FormData ? options.body : new FormData();
+
+                const vehicle_id = parseInt(formData.get("vehicle_id") || String(oldTrip.vehicle_id || 1));
+                const driver_id = parseInt(formData.get("driver_id") || String(oldTrip.driver_id || 1));
+                const depart_date = formData.get("depart_date") || oldTrip.depart_date || "";
+                const depart_time = formData.get("depart_time") || oldTrip.depart_time || "";
+                const depart_mileage = parseInt(formData.get("depart_mileage") || String(oldTrip.depart_mileage || 0));
+                const destination = formData.get("destination") ?? oldTrip.destination ?? "";
+                const approver = formData.get("approver") ?? oldTrip.approver ?? "";
+                const arrive_date = formData.get("arrive_date") || oldTrip.arrive_date || null;
+                const arrive_time = formData.get("arrive_time") || oldTrip.arrive_time || null;
+                const arrMileageRaw = formData.get("arrive_mileage");
+                const arrive_mileage = arrMileageRaw ? parseInt(arrMileageRaw) : (oldTrip.arrive_mileage || null);
+                const fuel_liters = parseFloat(formData.get("fuel_liters") || "0.0");
+                const fuel_authorizer = formData.get("fuel_authorizer") ?? "";
+                const notes = formData.get("notes") ?? oldTrip.notes ?? "";
+
+                let distance_km = 0;
+                let status = oldTrip.status || "departed";
+                if (arrive_mileage !== null && arrive_mileage > 0) {
+                    distance_km = Math.max(0, arrive_mileage - depart_mileage);
+                    status = "completed";
+                }
+                const month_year = depart_date.length >= 7 ? depart_date.slice(0, 7) : (oldTrip.month_year || "");
+
+                const updateData = {
+                    vehicle_id,
+                    driver_id,
+                    month_year,
+                    depart_date,
+                    depart_time,
+                    depart_mileage,
+                    destination,
+                    approver,
+                    arrive_date,
+                    arrive_time,
+                    arrive_mileage,
+                    distance_km,
+                    fuel_liters,
+                    fuel_authorizer,
+                    status,
+                    notes,
+                    updated_at: new Date().toISOString()
+                };
+
+                await tripRef.set(updateData, { merge: true });
+                await syncVehicleMileage(vehicle_id);
+                if (oldTrip.vehicle_id && oldTrip.vehicle_id !== vehicle_id) {
+                    await syncVehicleMileage(oldTrip.vehicle_id);
+                }
+
+                return mockResponse({
+                    status: "success",
+                    trip_id: parseInt(tripId),
+                    distance_km: distance_km
+                });
+            }
             if (method === "DELETE") {
-                await fbDb.collection("trips").doc(tripId).delete();
-                return mockResponse({ success: true, message: "ลบรายการสำเร็จ" });
+                const tripRef = fbDb.collection("trips").doc(tripId);
+                const doc = await tripRef.get();
+                const oldVehicleId = doc.exists ? doc.data().vehicle_id : null;
+                await tripRef.delete();
+                if (oldVehicleId) await syncVehicleMileage(oldVehicleId);
+                return mockResponse({ status: "success", success: true, message: "ลบรายการสำเร็จ" });
             }
         }
 
@@ -285,7 +486,7 @@
         if (path === "/api/trips" && method === "GET") {
             const vehicleId = params.get("vehicle_id");
             const month = params.get("month");
-            const limit = parseInt(params.get("limit") || "50");
+            const limit = parseInt(params.get("limit") || "500");
 
             let query = fbDb.collection("trips");
             if (vehicleId) query = query.where("vehicle_id", "==", parseInt(vehicleId));
@@ -294,8 +495,14 @@
             const snap = await query.limit(limit).get();
             let trips = [];
             snap.forEach(d => trips.push(d.data()));
-            trips.sort((a, b) => b.id - a.id);
-            return mockResponse(trips);
+            trips.sort((a, b) => {
+                const dDiff = (b.depart_date || "").localeCompare(a.depart_date || "");
+                if (dDiff !== 0) return dDiff;
+                const tDiff = (b.depart_time || "").localeCompare(a.depart_time || "");
+                return tDiff !== 0 ? tDiff : b.id - a.id;
+            });
+            trips = await enrichTrips(trips);
+            return mockResponse({ trips: trips });
         }
 
         // 10. Report: Form 4 (แบบฟอร์ม 4 ทางราชการ)
@@ -326,10 +533,14 @@
                 total_fuel_cost += (t.fuel_cost || 0);
             });
 
-            // เรียงลำดับตามวันที่ออกและ trip_number
+            trips = await enrichTrips(trips);
+
+            // เรียงลำดับตามวันที่ออกและเวลาออก
             trips.sort((a, b) => {
                 const diff = (a.depart_date || "").localeCompare(b.depart_date || "");
-                return diff !== 0 ? diff : (a.trip_number || 0) - (b.trip_number || 0);
+                if (diff !== 0) return diff;
+                const tDiff = (a.depart_time || "").localeCompare(b.depart_time || "");
+                return tDiff !== 0 ? tDiff : (a.trip_number || 0) - (b.trip_number || 0);
             });
 
             // แบ่งหน้า 10 รายการต่อหน้า
