@@ -1180,13 +1180,7 @@ async function generateForm4Print() {
         populateForm4DOM(data);
         
         // Explicitly inject landscape page orientation for browser print dialog
-        let printStyle = document.getElementById("force-landscape-style");
-        if (!printStyle) {
-            printStyle = document.createElement("style");
-            printStyle.id = "force-landscape-style";
-            printStyle.innerHTML = "@page { size: A4 landscape !important; size: landscape !important; margin: 6mm 8mm !important; }";
-            document.head.appendChild(printStyle);
-        }
+        setPrintPageOrientation("landscape", "6mm 8mm");
 
         const images = Array.from(document.querySelectorAll("#print-area img"));
         await Promise.all(images.map(img => {
@@ -1203,6 +1197,16 @@ async function generateForm4Print() {
     } catch (e) {
         alert("ไม่สามารถสั่งพิมพ์ได้: " + e.message);
     }
+}
+
+function setPrintPageOrientation(orientation = "landscape", margin = "6mm 8mm") {
+    let styleEl = document.getElementById("force-landscape-style");
+    if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = "force-landscape-style";
+        document.head.appendChild(styleEl);
+    }
+    styleEl.innerHTML = `@page { size: A4 ${orientation} !important; size: ${orientation} !important; margin: ${margin} !important; }`;
 }
 
 async function downloadForm4Image() {
@@ -2378,13 +2382,7 @@ async function generateBatchForm4Print() {
         printArea.innerHTML = combinedHtml;
 
         // Force Landscape print style
-        let printStyle = document.getElementById("force-landscape-style");
-        if (!printStyle) {
-            printStyle = document.createElement("style");
-            printStyle.id = "force-landscape-style";
-            printStyle.innerHTML = "@page { size: A4 landscape !important; size: landscape !important; margin: 6mm 8mm !important; }";
-            document.head.appendChild(printStyle);
-        }
+        setPrintPageOrientation("landscape", "6mm 8mm");
 
         setTimeout(() => {
             window.print();
@@ -2409,13 +2407,7 @@ async function printSingleVehicleForm4(vehicleId) {
         const data = await res.json();
         populateForm4DOM(data);
 
-        let printStyle = document.getElementById("force-landscape-style");
-        if (!printStyle) {
-            printStyle = document.createElement("style");
-            printStyle.id = "force-landscape-style";
-            printStyle.innerHTML = "@page { size: A4 landscape !important; size: landscape !important; margin: 6mm 8mm !important; }";
-            document.head.appendChild(printStyle);
-        }
+        setPrintPageOrientation("landscape", "6mm 8mm");
 
         const images = Array.from(document.querySelectorAll("#print-area img"));
         await Promise.all(images.map(img => {
@@ -2968,6 +2960,7 @@ function printDriverPerformanceReport() {
     });
     renderPrintDriverReport(currentReportData);
     
+    setPrintPageOrientation("portrait", "12mm 15mm");
     document.body.className = "printing-driver-report";
     window.print();
     setTimeout(() => {
@@ -3823,6 +3816,7 @@ function printDriverTimesheet() {
     updateContractHeaderDisplays();
     renderPrintDriverTimesheet(currentTimesheetData);
     
+    setPrintPageOrientation("portrait", "10mm 12mm");
     document.body.className = "printing-driver-timesheet";
     window.print();
     setTimeout(() => {
