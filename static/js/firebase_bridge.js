@@ -507,12 +507,23 @@
                     trips.push(t);
                 }
             });
+            // เรียงลำดับเที่ยวตามวัน-เวลา-เลขไมล์ (เก่า -> ใหม่) เพื่อจัดเลขเที่ยว 1, 2, 3... แยกตามรถและเดือน
             trips.sort((a, b) => {
-                const dDiff = (b.depart_date || "").localeCompare(a.depart_date || "");
+                const dDiff = (a.depart_date || "").localeCompare(b.depart_date || "");
                 if (dDiff !== 0) return dDiff;
-                const tDiff = (b.depart_time || "").localeCompare(a.depart_time || "");
-                return tDiff !== 0 ? tDiff : b.id - a.id;
+                const tDiff = (a.depart_time || "").localeCompare(b.depart_time || "");
+                if (tDiff !== 0) return tDiff;
+                const mDiff = (a.depart_mileage || 0) - (b.depart_mileage || 0);
+                return mDiff !== 0 ? mDiff : (a.id || 0) - (b.id || 0);
             });
+            const seqCounter = {};
+            trips.forEach(t => {
+                const key = `${t.vehicle_id}_${t.month_year || ""}`;
+                seqCounter[key] = (seqCounter[key] || 0) + 1;
+                t.trip_number = seqCounter[key];
+            });
+            // กลับลำดับเป็นล่าสุดขึ้นก่อนสำหรับตารางหน้าเว็บ
+            trips.reverse();
             trips = await enrichTrips(trips);
             return mockResponse({ trips: trips });
         }
