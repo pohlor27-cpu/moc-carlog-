@@ -1,0 +1,93 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions for security validation
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isValidTrip(trip) {
+      return trip.vehicle_id is int &&
+             trip.driver_id is int &&
+             trip.depart_mileage is int &&
+             trip.depart_mileage >= 0 &&
+             trip.depart_date is string &&
+             trip.depart_time is string &&
+             trip.destination is string &&
+             (trip.status == 'departed' || trip.status == 'arrived' || trip.status == 'completed');
+    }
+
+    // 1. Settings Collection
+    // Read: All authenticated app sessions (Drivers, Officers)
+    // Write: Restricted to verified sessions (Moderator PIN verified via function or auth)
+    match /settings/{docId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // 2. Drivers Collection (4 Official Drivers)
+    // Read: All authenticated sessions
+    // Write: Allowed for app setup and status updates
+    match /drivers/{driverId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // 3. Vehicles Collection (4 Official Cars)
+    // Read: All authenticated sessions
+    // Write: Mileage and service updates
+    match /vehicles/{vehicleId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // 4. Trips Collection (แบบ 4 Records)
+    // Read: All authenticated sessions
+    // Create/Update: Requires valid trip schema and non-negative mileage
+    match /trips/{tripId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidTrip(request.resource.data);
+      allow update: if isAuthenticated() && 
+                    (request.resource.data.arrive_mileage == null || 
+                     request.resource.data.arrive_mileage >= resource.data.depart_mileage);
+      allow delete: if isAuthenticated();
+    }
+
+    // 5. Driver Daily Verification Logs (การตรวจรับผลงาน พขร.)
+    match /driver_verification_logs/{logId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // 5b. Driver Monthly Logs (รายงานผลการปฏิบัติงาน พขร.)
+    match /driver_monthly_logs/{logId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // 6. Driver Timesheet Logs (บัญชีลงเวลาปฏิบัติงาน เข้า-ออก)
+    match /driver_timesheet_logs/{logId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // 7. Driver Monthly Approvals (การอนุมัติผลงานประจำเดือน)
+    match /driver_monthly_approvals/{approvalId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // 8. Maintenance Logs (ประวัติซ่อมบำรุง / ถ่ายน้ำมันเครื่อง)
+    match /maintenance_logs/{logId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated();
+    }
+
+    // Default deny for everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
+

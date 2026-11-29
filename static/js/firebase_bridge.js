@@ -15,6 +15,7 @@
     let fbDb = null;
     let fbAuth = null;
     let isInitialized = false;
+    let initPromise = null;
 
     // Helper: สร้าง Response แบบจำลองเพื่อส่งกลับให้ app.js
     function mockResponse(data, status = 200) {
@@ -35,50 +36,55 @@
         }
     }
 
-    // เริ่มต้นระบบ Firebase
+    // เริ่มต้นระบบ Firebase (Singleton Promise ป้องกัน race condition ตอนโหลดพร้อมกันหลาย fetch)
     async function initFirebase() {
         if (!window.isFirebaseConfigured()) return false;
         if (isInitialized) return true;
+        if (initPromise) return initPromise;
 
-        try {
-            if (!firebase.apps.length) {
-                fbApp = firebase.initializeApp(window.FIREBASE_CONFIG);
-            } else {
-                fbApp = firebase.app();
-            }
-
-            fbAuth = firebase.auth();
-            fbDb = firebase.firestore();
-
-            // เปิด Offline Persistence เพื่อให้ ผขร. ใช้งานได้แม้ออฟไลน์
+        initPromise = (async () => {
             try {
-                await fbDb.enablePersistence({ synchronizeTabs: true });
-                console.log("[FirebaseBridge] ✅ Firestore Offline Persistence Enabled");
-            } catch (err) {
-                if (err.code === 'failed-precondition') {
-                    console.warn("[FirebaseBridge] Multiple tabs open, persistence enabled in first tab only.");
-                } else if (err.code === 'unimplemented') {
-                    console.warn("[FirebaseBridge] Current browser does not support persistence.");
+                if (!firebase.apps.length) {
+                    fbApp = firebase.initializeApp(window.FIREBASE_CONFIG);
+                } else {
+                    fbApp = firebase.app();
                 }
-            }
 
-            // เข้าสู่ระบบแบบไม่เปิดเผยตัวตน (Anonymous Auth) หากเปิดใช้งานในคอนโซล
-            if (!fbAuth.currentUser) {
+                fbAuth = firebase.auth();
+                fbDb = firebase.firestore();
+
+                // เปิด Offline Persistence เพื่อให้ ผขร. ใช้งานได้แม้ออฟไลน์
                 try {
-                    await fbAuth.signInAnonymously();
-                    console.log("[FirebaseBridge] ✅ Signed in anonymously as:", fbAuth.currentUser.uid);
-                } catch (authErr) {
-                    console.warn("[FirebaseBridge] Anonymous auth note:", authErr.message);
+                    await fbDb.enablePersistence({ synchronizeTabs: true });
+                    console.log("[FirebaseBridge] ✅ Firestore Offline Persistence Enabled");
+                } catch (err) {
+                    if (err.code === 'failed-precondition') {
+                        console.warn("[FirebaseBridge] Multiple tabs open, persistence enabled in first tab only.");
+                    } else if (err.code === 'unimplemented') {
+                        console.warn("[FirebaseBridge] Current browser does not support persistence.");
+                    }
                 }
-            }
 
-            isInitialized = true;
-            console.log("[FirebaseBridge] 🚀 Firebase Cloud Bridge Active (Spark Free Plan)");
-            return true;
-        } catch (e) {
-            console.error("[FirebaseBridge] Failed to initialize Firebase:", e);
-            return false;
-        }
+                // เข้าสู่ระบบแบบไม่เปิดเผยตัวตน (Anonymous Auth)
+                if (!fbAuth.currentUser) {
+                    try {
+                        await fbAuth.signInAnonymously();
+                        console.log("[FirebaseBridge] ✅ Signed in anonymously as:", fbAuth.currentUser.uid);
+                    } catch (authErr) {
+                        console.warn("[FirebaseBridge] Anonymous auth note:", authErr.message);
+                    }
+                }
+
+                isInitialized = true;
+                console.log("[FirebaseBridge] 🚀 Firebase Cloud Bridge Active (Spark Free Plan)");
+                return true;
+            } catch (e) {
+                console.error("[FirebaseBridge] Failed to initialize Firebase:", e);
+                initPromise = null;
+                return false;
+            }
+        })();
+        return initPromise;
     }
 
     // =========================================================================
@@ -237,10 +243,11 @@
 
             // คำนวณ Trip Number ของเดือนนี้
             const countSnap = await fbDb.collection("trips")
-                .where("vehicle_id", "==", vehicle_id)
                 .where("month_year", "==", month_year)
                 .get();
-            const trip_number = countSnap.size + 1;
+            let mCount = 0;
+            countSnap.forEach(d => { if (Number(d.data().vehicle_id) === vehicle_id) mCount++; });
+            const trip_number = mCount + 1;
 
             // สุ่มหรือสร้าง ID ตัวเลขใหม่
             const newId = Date.now();
@@ -489,12 +496,17 @@
             const limit = parseInt(params.get("limit") || "500");
 
             let query = fbDb.collection("trips");
-            if (vehicleId) query = query.where("vehicle_id", "==", parseInt(vehicleId));
             if (month) query = query.where("month_year", "==", month);
+            else if (vehicleId) query = query.where("vehicle_id", "==", parseInt(vehicleId));
 
             const snap = await query.limit(limit).get();
             let trips = [];
-            snap.forEach(d => trips.push(d.data()));
+            snap.forEach(d => {
+                const t = d.data();
+                if (!vehicleId || Number(t.vehicle_id) === parseInt(vehicleId)) {
+                    trips.push(t);
+                }
+            });
             trips.sort((a, b) => {
                 const dDiff = (b.depart_date || "").localeCompare(a.depart_date || "");
                 if (dDiff !== 0) return dDiff;
@@ -514,9 +526,8 @@
             const vDoc = await fbDb.collection("vehicles").doc(String(vehicleId)).get();
             const vehicle = vDoc.exists ? vDoc.data() : { license_plate: "ขก 225 นนทบุรี" };
 
-            // ดึงทริปทั้งหมดของคันนี้ในเดือนนี้
+            // ดึงทริปทั้งหมดของคันนี้ในเดือนนี้ (query ด้วย month_year แล้วกรอง vehicle_id ใน JS เพื่อไม่ต้องพึ่ง composite index)
             const snap = await fbDb.collection("trips")
-                .where("vehicle_id", "==", vehicleId)
                 .where("month_year", "==", month)
                 .get();
 
@@ -527,6 +538,7 @@
 
             snap.forEach(d => {
                 const t = d.data();
+                if (Number(t.vehicle_id) !== vehicleId) return;
                 trips.push(t);
                 total_distance += (t.distance_km || 0);
                 total_fuel_liters += (t.fuel_liters || 0);
@@ -1003,8 +1015,8 @@
 
             const [dDoc, logsSnap, tripsSnap, settings, { vMap }] = await Promise.all([
                 fbDb.collection("drivers").doc(String(driverId)).get(),
-                fbDb.collection("driver_monthly_logs").where("driver_id", "==", driverId).where("report_month", "==", month).get(),
-                fbDb.collection("trips").where("driver_id", "==", driverId).where("month_year", "==", month).get(),
+                fbDb.collection("driver_monthly_logs").where("report_month", "==", month).get(),
+                fbDb.collection("trips").where("month_year", "==", month).get(),
                 getFirestoreSettings(),
                 getVehicleAndDriverMaps()
             ]);
@@ -1015,12 +1027,15 @@
             const savedLogs = {};
             logsSnap.forEach(doc => {
                 const l = doc.data();
-                savedLogs[l.day_num] = l;
+                if (Number(l.driver_id) === driverId) {
+                    savedLogs[l.day_num] = l;
+                }
             });
 
             const tripsByDay = {};
             tripsSnap.forEach(doc => {
                 const t = doc.data();
+                if (Number(t.driver_id) !== driverId) return;
                 const v = vMap[String(t.vehicle_id)] || {};
                 t.license_plate = v.license_plate || t.license_plate || "รถประจำสำนักงาน";
                 const dNum = parseInt((t.depart_date || "").split("-")[2]);
@@ -1121,10 +1136,11 @@
                 await fbDb.collection("driver_monthly_logs").doc(`${body.driver_id}_${body.report_month}_${body.day_num}`).delete();
             } else {
                 const snap = await fbDb.collection("driver_monthly_logs")
-                    .where("driver_id", "==", body.driver_id)
                     .where("report_month", "==", body.report_month).get();
                 const batch = fbDb.batch();
-                snap.forEach(d => batch.delete(d.ref));
+                snap.forEach(d => {
+                    if (Number(d.data().driver_id) === Number(body.driver_id)) batch.delete(d.ref);
+                });
                 await batch.commit();
             }
             return mockResponse({ success: true, message: "รีเซ็ตข้อมูลรายงานผลการปฏิบัติงานเรียบร้อยแล้ว" });
@@ -1146,8 +1162,8 @@
 
             const [dDoc, tsSnap, tripsSnap, settings] = await Promise.all([
                 fbDb.collection("drivers").doc(String(driverId)).get(),
-                fbDb.collection("driver_timesheet_logs").where("driver_id", "==", driverId).where("report_month", "==", month).get(),
-                fbDb.collection("trips").where("driver_id", "==", driverId).where("month_year", "==", month).get(),
+                fbDb.collection("driver_timesheet_logs").where("report_month", "==", month).get(),
+                fbDb.collection("trips").where("month_year", "==", month).get(),
                 getFirestoreSettings()
             ]);
 
@@ -1159,12 +1175,15 @@
             const savedLogs = {};
             tsSnap.forEach(doc => {
                 const l = doc.data();
-                savedLogs[l.day_num] = l;
+                if (Number(l.driver_id) === driverId) {
+                    savedLogs[l.day_num] = l;
+                }
             });
 
             const tripsByDay = {};
             tripsSnap.forEach(doc => {
                 const t = doc.data();
+                if (Number(t.driver_id) !== driverId) return;
                 const dNum = parseInt((t.depart_date || "").split("-")[2]);
                 if (dNum) {
                     if (!tripsByDay[dNum]) tripsByDay[dNum] = [];
@@ -1287,10 +1306,11 @@
                 await fbDb.collection("driver_timesheet_logs").doc(`${body.driver_id}_${body.report_month}_${body.day_num}`).delete();
             } else {
                 const snap = await fbDb.collection("driver_timesheet_logs")
-                    .where("driver_id", "==", body.driver_id)
                     .where("report_month", "==", body.report_month).get();
                 const batch = fbDb.batch();
-                snap.forEach(d => batch.delete(d.ref));
+                snap.forEach(d => {
+                    if (Number(d.data().driver_id) === Number(body.driver_id)) batch.delete(d.ref);
+                });
                 await batch.commit();
             }
             return mockResponse({ success: true, message: "รีเซ็ตเวลาปฏิบัติงานกลับเป็นค่าคำนวณอัตโนมัติเรียบร้อยแล้ว" });
