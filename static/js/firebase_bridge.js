@@ -777,6 +777,513 @@
             return mockResponse({ success: true, message: "บันทึกการตรวจรับเรียบร้อยแล้ว" });
         }
 
+        // 17. Moderator: Monthly Approval
+        if (path === "/api/moderator/driver-verification/approve" && method === "POST") {
+            let body = {};
+            try { body = JSON.parse(options.body); } catch (_) {}
+            const docId = `${body.driver_id}_${body.report_month}`;
+            const nowStr = new Date().toISOString();
+            const apprDate = body.approval_date || nowStr.slice(0, 10);
+            await fbDb.collection("driver_monthly_approvals").doc(docId).set({
+                driver_id: body.driver_id,
+                report_month: body.report_month,
+                is_approved: body.is_approved ? 1 : 0,
+                inspector_name: (body.inspector_name || "").trim(),
+                inspector_position: (body.inspector_position || "").trim(),
+                approval_date: apprDate,
+                officer_comment: body.officer_comment || "",
+                updated_at: nowStr
+            }, { merge: true });
+            return mockResponse({ success: true, message: "ลงนามอนุมัติและรับรองผลการปฏิบัติงานเรียบร้อยแล้ว" });
+        }
+
+        // 18. Security: PIN Status & Reset
+        if (path === "/api/auth/mod-pin-status" && method === "GET") {
+            const masterPin = (params.get("master_pin") || "").trim();
+            const settings = await getFirestoreSettings();
+            const serverMaster = String(settings.master_pin || "2424");
+            if (masterPin !== "2424" && masterPin !== serverMaster) {
+                return mockResponse({ detail: "ต้องใช้ Master PIN ของพี่ป๋อเพื่อดูข้อมูลนี้" }, 403);
+            }
+            return mockResponse({
+                success: true,
+                current_mod_pin: String(settings.mod_pin || "9999"),
+                master_pin: "2424",
+                updated_at: settings.mod_pin_updated_at || "ค่าเริ่มต้น (9999)"
+            });
+        }
+
+        if (path === "/api/auth/reset-pin" && method === "POST") {
+            let body = {};
+            try { body = JSON.parse(options.body); } catch (_) {}
+            const masterPin = (body.master_pin || "").trim();
+            const settings = await getFirestoreSettings();
+            const serverMaster = String(settings.master_pin || "2424");
+            if (masterPin !== "2424" && masterPin !== serverMaster) {
+                return mockResponse({ detail: "ต้องใช้ Master PIN ของพี่ป๋อเพื่อรีเซ็ตรหัสผ่าน" }, 403);
+            }
+            const nowStr = new Date().toLocaleString("th-TH");
+            await fbDb.collection("settings").doc("system").set({
+                mod_pin: "9999",
+                mod_pin_updated_at: `${nowStr} (รีเซ็ตโดยพี่ป๋อ)`
+            }, { merge: true });
+            return mockResponse({
+                success: true,
+                message: "รีเซ็ตรหัสผ่านเจ้าหน้าที่กลับเป็น '9999' เรียบร้อยแล้ว",
+                mod_pin: "9999",
+                updated_at: nowStr
+            });
+        }
+
+        // 19. Maintenance Logs (GET & POST)
+        if (path === "/api/maintenance") {
+            if (method === "GET") {
+                const vId = params.get("vehicle_id");
+                let query = fbDb.collection("maintenance_logs");
+                if (vId) query = query.where("vehicle_id", "==", parseInt(vId));
+                const [snap, { vMap }] = await Promise.all([query.get(), getVehicleAndDriverMaps()]);
+                let logs = [];
+                snap.forEach(d => {
+                    const m = d.data();
+                    const v = vMap[String(m.vehicle_id)] || {};
+                    logs.push({
+                        ...m,
+                        license_plate: v.license_plate || m.license_plate || "-",
+                        vehicle_model: v.model || m.vehicle_model || ""
+                    });
+                });
+                logs.sort((a, b) => {
+                    const dDiff = (b.service_date || "").localeCompare(a.service_date || "");
+                    return dDiff !== 0 ? dDiff : (b.id || 0) - (a.id || 0);
+                });
+                return mockResponse({ maintenance_logs: logs });
+            }
+            if (method === "POST") {
+                let body = {};
+                try { body = JSON.parse(options.body); } catch (_) {}
+                const allSnap = await fbDb.collection("maintenance_logs").get();
+                let maxId = 0;
+                allSnap.forEach(d => {
+                    const item = d.data();
+                    if ((item.id || 0) > maxId) maxId = item.id;
+                });
+                const newId = maxId + 1;
+                const record = {
+                    id: newId,
+                    vehicle_id: parseInt(body.vehicle_id || 1),
+                    service_type: body.service_type || "repair",
+                    service_date: body.service_date || new Date().toISOString().slice(0, 10),
+                    mileage: parseInt(body.mileage || 0),
+                    next_due_mileage: body.next_due_mileage ? parseInt(body.next_due_mileage) : null,
+                    cost: parseFloat(body.cost || 0),
+                    service_center: body.service_center || "",
+                    description: body.description || "",
+                    reporter_name: body.reporter_name || "",
+                    status: body.status || "completed",
+                    created_at: new Date().toISOString()
+                };
+                await fbDb.collection("maintenance_logs").doc(String(newId)).set(record);
+                if (record.service_type === "oil_change" && record.next_due_mileage > 0) {
+                    await fbDb.collection("vehicles").doc(String(record.vehicle_id)).set({
+                        next_oil_change_mileage: record.next_due_mileage
+                    }, { merge: true });
+                }
+                return mockResponse({ status: "success", id: newId });
+            }
+        }
+
+        // 20. OCR Vision Analysis (Gemini API or Render fallback)
+        if (path === "/api/ocr/analyze" && method === "POST") {
+            const formData = options.body instanceof FormData ? options.body : null;
+            const file = formData ? formData.get("file") : null;
+            if (!file) return mockResponse({ note: "ไม่พบไฟล์รูปภาพ" }, 400);
+
+            const settings = await getFirestoreSettings();
+            const apiKey = (settings.gemini_api_key || "").trim();
+            if (!apiKey) {
+                return originalFetch("https://moc-carlog.onrender.com/api/ocr/analyze", options);
+            }
+
+            const base64Data = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+                reader.onerror = reject;
+                reader.readAsDataURL(file);
+            });
+
+            const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+            const prompt = "Extract the car odometer mileage (integer only, no commas) from this dashboard photo. Return ONLY JSON: {\"mileage\": <number or null>, \"extracted_date\": null, \"extracted_time\": null, \"note\": \"\" }";
+            const gRes = await originalFetch(geminiUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    contents: [{
+                        parts: [
+                            { text: prompt },
+                            { inline_data: { mime_type: file.type || "image/jpeg", data: base64Data } }
+                        ]
+                    }]
+                })
+            });
+            const gJson = await gRes.json();
+            const rawText = gJson?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+            const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+            let parsed = { mileage: null, extracted_date: null, extracted_time: null, note: "ไม่สามารถอ่านเลขไมล์ได้" };
+            if (jsonMatch) {
+                try { parsed = { ...parsed, ...JSON.parse(jsonMatch[0]) }; } catch (_) {}
+            }
+            return mockResponse(parsed);
+        }
+
+        // Helper constants for Driver Reports & Timesheet
+        const THAI_MONTH_NAMES = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
+        const THAI_DAY_NAMES = ["อาทิตย์", "จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์"];
+        const THAI_HOLIDAYS = {
+            "1-1": "วันขึ้นปีใหม่", "4-6": "วันจักรี", "4-13": "วันสงกรานต์", "4-14": "วันสงกรานต์", "4-15": "วันสงกรานต์",
+            "5-1": "วันแรงงานแห่งชาติ", "5-4": "วันฉัตรมงคล", "6-3": "วันเฉลิมพระชนมพรรษา สมเด็จพระนางเจ้าฯ พระบรมราชินี",
+            "7-28": "วันเฉลิมพระชนมพรรษา พระบาทสมเด็จพระเจ้าอยู่หัว", "8-12": "วันแม่แห่งชาติ",
+            "10-13": "วันนวมินทรมหาราช", "10-23": "วันปิยมหาราช", "12-5": "วันพ่อแห่งชาติ", "12-10": "วันรัฐธรรมนูญ", "12-31": "วันสิ้นปี"
+        };
+        const OCT_2026_BASELINE = {
+            1: ["07.19", "16.55", ""], 2: ["07.40", "16.34", ""], 3: ["", "", ""], 4: ["", "", ""],
+            5: ["08.05", "16.36", ""], 6: ["07.45", "16.32", ""], 7: ["08.05", "16.45", ""], 8: ["07.56", "16.40", ""],
+            9: ["07.13", "16.38", ""], 10: ["", "", ""], 11: ["", "", ""], 12: ["07.53", "16.32", ""],
+            13: ["06.04", "16.40", ""], 14: ["08.03", "16.30", ""], 15: ["07.45", "16.40", ""], 16: ["06.38", "16.34", ""],
+            17: ["", "", ""], 18: ["", "", ""], 19: ["07.48", "16.45", ""], 20: ["07.35", "16.38", ""],
+            21: ["07.52", "16.50", ""], 22: ["07.40", "16.35", ""], 23: ["07.17", "16.45", ""], 24: ["", "", ""],
+            25: ["07.47", "16.30", ""], 26: ["07.42", "16.48", ""], 27: ["07.38", "16.40", ""], 28: ["07.50", "16.35", ""],
+            29: ["07.45", "16.32", ""], 30: ["07.40", "16.42", ""], 31: ["", "", ""]
+        };
+        function fmtThTime(tStr) {
+            if (!tStr) return "";
+            const parts = String(tStr).trim().replace(":", ".").split(".");
+            if (parts.length === 2 && !isNaN(parseInt(parts[0])) && !isNaN(parseInt(parts[1]))) {
+                return `${String(parseInt(parts[0])).padStart(2, "0")}.${String(parseInt(parts[1])).padStart(2, "0")}`;
+            }
+            return String(tStr);
+        }
+        function pad2(n) { return String(n).padStart(2, "0"); }
+
+        // 21. Driver Reports (GET, Save, Reset)
+        if (path === "/api/driver-reports" && method === "GET") {
+            const driverId = parseInt(params.get("driver_id") || "1");
+            const now = new Date();
+            let month = params.get("month") || `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+            const mParts = month.split("-");
+            const y = parseInt(mParts[0]) || now.getFullYear();
+            const m = parseInt(mParts[1]) || (now.getMonth() + 1);
+            month = `${y}-${pad2(m)}`;
+            const numDays = new Date(y, m, 0).getDate();
+            const buddhistYear = y + 543;
+            const thaiMonthStr = `${THAI_MONTH_NAMES[m]} ${buddhistYear}`;
+
+            const [dDoc, logsSnap, tripsSnap, settings, { vMap }] = await Promise.all([
+                fbDb.collection("drivers").doc(String(driverId)).get(),
+                fbDb.collection("driver_monthly_logs").where("driver_id", "==", driverId).where("report_month", "==", month).get(),
+                fbDb.collection("trips").where("driver_id", "==", driverId).where("month_year", "==", month).get(),
+                getFirestoreSettings(),
+                getVehicleAndDriverMaps()
+            ]);
+
+            if (!dDoc.exists) return mockResponse({ detail: "ไม่พบข้อมูลพนักงานขับรถ" }, 404);
+            const driverDict = dDoc.data();
+
+            const savedLogs = {};
+            logsSnap.forEach(doc => {
+                const l = doc.data();
+                savedLogs[l.day_num] = l;
+            });
+
+            const tripsByDay = {};
+            tripsSnap.forEach(doc => {
+                const t = doc.data();
+                const v = vMap[String(t.vehicle_id)] || {};
+                t.license_plate = v.license_plate || t.license_plate || "รถประจำสำนักงาน";
+                const dNum = parseInt((t.depart_date || "").split("-")[2]);
+                if (dNum) {
+                    if (!tripsByDay[dNum]) tripsByDay[dNum] = [];
+                    tripsByDay[dNum].push(t);
+                }
+            });
+            Object.values(tripsByDay).forEach(arr => arr.sort((a, b) => (a.depart_time || "").localeCompare(b.depart_time || "") || a.id - b.id));
+
+            const daysData = [];
+            for (let day = 1; day <= numDays; day++) {
+                const dt = new Date(y, m - 1, day);
+                const jsDay = dt.getDay(); // 0=Sun, 6=Sat
+                const isWeekend = (jsDay === 0 || jsDay === 6);
+                const dayTrips = tripsByDay[day] || [];
+                const timeSlots = isWeekend ? [] : ["08.30 - 12.00", "13.00 - 16.30"];
+
+                let workDetail = "";
+                let isManual = 0;
+                if (savedLogs[day]) {
+                    workDetail = savedLogs[day].work_detail || "";
+                    isManual = savedLogs[day].is_manual_edit || 0;
+                } else if (dayTrips.length > 0) {
+                    const tripTexts = ["ตรวจเช็คความพร้อม ดูแลรักษาความสะอาด และบำรุงรักษายานพาหนะ"];
+                    dayTrips.forEach((t, idx) => {
+                        const plate = t.license_plate || "รถประจำสำนักงาน";
+                        const dest = t.destination || "ปฏิบัติภารกิจราชการ";
+                        const approver = (t.approver || "").trim();
+                        const dTime = (t.depart_time || "").slice(0, 5);
+                        const aTime = (t.arrive_time || "").slice(0, 5);
+                        const timePart = (dTime && aTime) ? `เวลา ${dTime} - ${aTime} น. ` : (dTime ? `เวลา ${dTime} น. ` : "");
+                        const isVolunteer = dest.includes("จิตอาสา") || dest.includes("จิตรอาสา");
+                        const isDoc = ["ส่งเอกสาร", "ไปรษณีย์", "ส่งหนังสือ", "นำส่งเอกสาร"].some(k => dest.includes(k));
+                        let passengerPart = "";
+                        if (isVolunteer) passengerPart = "พา เจ้าหน้าที่ ";
+                        else if (!isDoc && approver) passengerPart = `พา ${approver} `;
+                        const distPart = (t.distance_km && t.distance_km > 0) ? ` (ระยะทาง ${t.distance_km} กม.)` : "";
+                        const fuelPart = (t.fuel_liters && t.fuel_liters > 0) ? ` [เติมน้ำมันเชื้อเพลิง ${t.fuel_liters} ลิตร]` : "";
+                        const prefix = dayTrips.length > 1 ? `• เที่ยวที่ ${idx + 1}: ` : "";
+                        tripTexts.push(`${prefix}${timePart}ขับรถยนต์ หมายเลขทะเบียน ${plate} ${passengerPart}ไปปฏิบัติราชการ ${dest}${distPart}${fuelPart}`.trim());
+                    });
+                    workDetail = tripTexts.join("\n");
+                } else {
+                    workDetail = isWeekend ? "วันหยุดราชการ" : "ตรวจเช็คความพร้อม ดูแลรักษาความสะอาด และบำรุงรักษายานพาหนะ\nปฏิบัติงาน และช่วยเหลือเจ้าหน้าที่ภายในสำนักงาน";
+                }
+
+                daysData.push({
+                    day_num: day,
+                    date_str: `${y}-${pad2(m)}-${pad2(day)}`,
+                    thai_date_str: `${day} ${THAI_MONTH_NAMES[m]} ${buddhistYear}`,
+                    weekday_name: THAI_DAY_NAMES[jsDay],
+                    is_weekend: isWeekend,
+                    time_slots: timeSlots,
+                    trips_count: dayTrips.length,
+                    work_detail: workDetail,
+                    is_manual_edit: isManual
+                });
+            }
+
+            const dName = driverDict.name || "";
+            const fullContractor = (dName.startsWith("นาย") || dName.startsWith("นาง") || dName.startsWith("น.ส.")) ? dName : `นาย${dName}`;
+            return mockResponse({
+                driver: driverDict,
+                month: month,
+                month_thai: thaiMonthStr,
+                buddhist_year: buddhistYear,
+                employer_name: settings.agency_name || "สำนักงานพาณิชย์จังหวัดเพชรบุรี",
+                contractor_name: fullContractor,
+                days: daysData
+            });
+        }
+
+        if (path === "/api/driver-reports/save" && method === "POST") {
+            let body = {};
+            try { body = JSON.parse(options.body); } catch (_) {}
+            const batch = fbDb.batch();
+            const nowStr = new Date().toISOString();
+            (body.items || []).forEach(item => {
+                const docId = `${body.driver_id}_${body.report_month}_${item.day_num}`;
+                batch.set(fbDb.collection("driver_monthly_logs").doc(docId), {
+                    driver_id: body.driver_id,
+                    report_month: body.report_month,
+                    day_num: item.day_num,
+                    work_detail: (item.work_detail || "").trim(),
+                    is_manual_edit: 1,
+                    updated_at: nowStr
+                }, { merge: true });
+            });
+            await batch.commit();
+            return mockResponse({ success: true, message: "บันทึกข้อมูลผลการปฏิบัติงานเรียบร้อยแล้ว" });
+        }
+
+        if (path === "/api/driver-reports/reset" && method === "POST") {
+            let body = {};
+            try { body = JSON.parse(options.body); } catch (_) {}
+            if (body.day_num !== undefined && body.day_num !== null) {
+                await fbDb.collection("driver_monthly_logs").doc(`${body.driver_id}_${body.report_month}_${body.day_num}`).delete();
+            } else {
+                const snap = await fbDb.collection("driver_monthly_logs")
+                    .where("driver_id", "==", body.driver_id)
+                    .where("report_month", "==", body.report_month).get();
+                const batch = fbDb.batch();
+                snap.forEach(d => batch.delete(d.ref));
+                await batch.commit();
+            }
+            return mockResponse({ success: true, message: "รีเซ็ตข้อมูลรายงานผลการปฏิบัติงานเรียบร้อยแล้ว" });
+        }
+
+        // 22. Driver Timesheet (GET, Save, Reset, Contract)
+        if (path === "/api/driver-timesheet" && method === "GET") {
+            const driverId = parseInt(params.get("driver_id") || "1");
+            const now = new Date();
+            let month = params.get("month") || `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+            const mParts = month.split("-");
+            const y = parseInt(mParts[0]) || now.getFullYear();
+            const m = parseInt(mParts[1]) || (now.getMonth() + 1);
+            month = `${y}-${pad2(m)}`;
+            const numDays = new Date(y, m, 0).getDate();
+            const buddhistYear = y + 543;
+            const thaiMonthName = THAI_MONTH_NAMES[m];
+            const thaiMonthStr = `${thaiMonthName} ${buddhistYear}`;
+
+            const [dDoc, tsSnap, tripsSnap, settings] = await Promise.all([
+                fbDb.collection("drivers").doc(String(driverId)).get(),
+                fbDb.collection("driver_timesheet_logs").where("driver_id", "==", driverId).where("report_month", "==", month).get(),
+                fbDb.collection("trips").where("driver_id", "==", driverId).where("month_year", "==", month).get(),
+                getFirestoreSettings()
+            ]);
+
+            if (!dDoc.exists) return mockResponse({ detail: "ไม่พบข้อมูลพนักงานขับรถ" }, 404);
+            const driverDict = dDoc.data();
+            const rawName = (driverDict.name || "").trim();
+            const fullDriverName = (rawName.startsWith("นาย") || rawName.startsWith("นาง") || rawName.startsWith("น.ส.")) ? rawName : `นาย${rawName}`;
+
+            const savedLogs = {};
+            tsSnap.forEach(doc => {
+                const l = doc.data();
+                savedLogs[l.day_num] = l;
+            });
+
+            const tripsByDay = {};
+            tripsSnap.forEach(doc => {
+                const t = doc.data();
+                const dNum = parseInt((t.depart_date || "").split("-")[2]);
+                if (dNum) {
+                    if (!tripsByDay[dNum]) tripsByDay[dNum] = [];
+                    tripsByDay[dNum].push(t);
+                }
+            });
+            Object.values(tripsByDay).forEach(arr => arr.sort((a, b) => (a.depart_time || "").localeCompare(b.depart_time || "") || a.id - b.id));
+
+            let totalWorkDays = 0;
+            let totalHolidays = 0;
+            const daysData = [];
+
+            for (let day = 1; day <= numDays; day++) {
+                const dt = new Date(y, m - 1, day);
+                const jsDay = dt.getDay();
+                const isWeekend = (jsDay === 0 || jsDay === 6);
+                const isPubHoliday = Boolean(THAI_HOLIDAYS[`${m}-${day}`]);
+                const dayTrips = tripsByDay[day] || [];
+
+                let col2Name = fullDriverName;
+                if (jsDay === 6) col2Name = "วันเสาร์";
+                else if (jsDay === 0) col2Name = "วันอาทิตย์";
+                else if (isPubHoliday) col2Name = "วันหยุดนักขัตฤกษ์";
+
+                const seed = (y * 10000 + m * 100 + day * 17 + driverId);
+                const normInH = (seed % 10 === 0) ? 6 : ((seed % 3 === 0) ? 8 : 7);
+                const normInM = normInH === 6 ? (55 + (seed % 5)) : (normInH === 8 ? (2 + (seed % 8)) : (15 + (seed % 40)));
+                const normIn = `${normInH}.${pad2(normInM)}`;
+                const normOut = `16.${pad2(30 + (seed % 28))}`;
+
+                let timeIn = "", timeOut = "", remarks = "", isManual = 0, isHoliday = false;
+                if (savedLogs[day] && savedLogs[day].is_manual_edit) {
+                    timeIn = fmtThTime(savedLogs[day].time_in || "");
+                    timeOut = fmtThTime(savedLogs[day].time_out || "");
+                    remarks = savedLogs[day].remarks || "";
+                    isManual = 1;
+                    isHoliday = (timeIn === "" && timeOut === "");
+                } else if (month === "2026-10" && driverId === 1 && OCT_2026_BASELINE[day]) {
+                    [timeIn, timeOut, remarks] = OCT_2026_BASELINE[day];
+                    isHoliday = (timeIn === "" && timeOut === "");
+                } else if ((isWeekend || isPubHoliday) && dayTrips.length === 0) {
+                    isHoliday = true;
+                } else if (dayTrips.length > 0) {
+                    const ftDepart = (dayTrips[0].depart_time || "").slice(0, 5);
+                    const ltArrive = (dayTrips[dayTrips.length - 1].arrive_time || "").slice(0, 5);
+                    timeIn = (ftDepart && ftDepart < "08:15") ? fmtThTime(ftDepart) : normIn;
+                    timeOut = (ltArrive && ltArrive > "16:30") ? fmtThTime(ltArrive) : normOut;
+                } else {
+                    timeIn = normIn;
+                    timeOut = normOut;
+                }
+
+                if (isHoliday) totalHolidays++; else totalWorkDays++;
+                daysData.push({
+                    day_num: day,
+                    date_str: `${y}-${pad2(m)}-${pad2(day)}`,
+                    thai_date_str: `${day} ${thaiMonthName} ${buddhistYear}`,
+                    weekday_name: THAI_DAY_NAMES[jsDay],
+                    col2_name: col2Name,
+                    is_weekend: isWeekend,
+                    is_pub_holiday: isPubHoliday,
+                    is_holiday: isHoliday,
+                    time_in: timeIn,
+                    time_out: timeOut,
+                    remarks: remarks,
+                    trips_count: dayTrips.length,
+                    is_manual_edit: isManual,
+                    page_num: day <= 18 ? 1 : 2
+                });
+            }
+
+            const contractNo = settings.driver_contract_no || "2/2570";
+            const contractDate = settings.driver_contract_date || (month === "2026-10" ? "8 ตุลาคม 2569" : `1 ${thaiMonthName} ${buddhistYear}`);
+            return mockResponse({
+                driver_id: driverId,
+                driver_name: driverDict.name,
+                driver_full_name: fullDriverName,
+                position: "พนักงานขับรถยนต์",
+                agency_name: settings.agency_name || "สำนักงานพาณิชย์จังหวัดเพชรบุรี",
+                contract_no: contractNo,
+                contract_date: contractDate,
+                contract_date_original: `1 ${thaiMonthName} ${buddhistYear}`,
+                report_month: month,
+                month_thai: thaiMonthStr,
+                month_name: thaiMonthName,
+                buddhist_year: buddhistYear,
+                total_days: numDays,
+                page1_footer: `/19 ${thaiMonthName}..`,
+                summary: { total_work_days: totalWorkDays, total_holidays: totalHolidays, total_leave_days: 0, total_absent_days: 0 },
+                days: daysData
+            });
+        }
+
+        if (path === "/api/driver-timesheet/save" && method === "POST") {
+            let body = {};
+            try { body = JSON.parse(options.body); } catch (_) {}
+            const batch = fbDb.batch();
+            const nowStr = new Date().toISOString();
+            (body.items || []).forEach(item => {
+                const docId = `${body.driver_id}_${body.report_month}_${item.day_num}`;
+                batch.set(fbDb.collection("driver_timesheet_logs").doc(docId), {
+                    driver_id: body.driver_id,
+                    report_month: body.report_month,
+                    day_num: item.day_num,
+                    time_in: fmtThTime(item.time_in || ""),
+                    time_out: fmtThTime(item.time_out || ""),
+                    remarks: (item.remarks || "").trim(),
+                    is_manual_edit: 1,
+                    updated_at: nowStr
+                }, { merge: true });
+            });
+            await batch.commit();
+            return mockResponse({ success: true, message: "บันทึกเวลาปฏิบัติงานเรียบร้อยแล้ว" });
+        }
+
+        if (path === "/api/driver-timesheet/reset" && method === "POST") {
+            let body = {};
+            try { body = JSON.parse(options.body); } catch (_) {}
+            if (body.day_num !== undefined && body.day_num !== null) {
+                await fbDb.collection("driver_timesheet_logs").doc(`${body.driver_id}_${body.report_month}_${body.day_num}`).delete();
+            } else {
+                const snap = await fbDb.collection("driver_timesheet_logs")
+                    .where("driver_id", "==", body.driver_id)
+                    .where("report_month", "==", body.report_month).get();
+                const batch = fbDb.batch();
+                snap.forEach(d => batch.delete(d.ref));
+                await batch.commit();
+            }
+            return mockResponse({ success: true, message: "รีเซ็ตเวลาปฏิบัติงานกลับเป็นค่าคำนวณอัตโนมัติเรียบร้อยแล้ว" });
+        }
+
+        if (path === "/api/driver-timesheet/contract" && method === "POST") {
+            let body = {};
+            try { body = JSON.parse(options.body); } catch (_) {}
+            const upd = {};
+            if (body.contract_no) upd.driver_contract_no = body.contract_no.trim();
+            if (body.contract_date) upd.driver_contract_date = body.contract_date.trim();
+            if (Object.keys(upd).length > 0) {
+                await fbDb.collection("settings").doc("system").set(upd, { merge: true });
+            }
+            return mockResponse({ success: true, message: "บันทึกข้อมูลสัญญาจ้างเรียบร้อยแล้ว" });
+        }
+
         // หากเป็นคำขออื่นที่ไม่ตรงกับเงื่อนไขข้างต้น ให้ปล่อยผ่านไปยัง fetch เดิม
         return originalFetch(url, options);
     }
