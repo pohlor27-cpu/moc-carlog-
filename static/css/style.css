@@ -1228,12 +1228,8 @@ body {
     box-shadow: none !important;
     page-break-after: always !important;
     break-after: page !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
-    min-height: 180mm !important;
-    display: flex !important;
-    flex-direction: column !important;
-    justify-content: space-between !important;
+    min-height: 0 !important;
+    display: block !important;
   }
   .form4-page:last-child {
     page-break-after: auto !important;
@@ -1279,9 +1275,10 @@ body {
   .form4-table {
     width: 100% !important;
     border-collapse: collapse !important;
-    font-size: 11pt !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
+    font-size: 9.5pt !important;
+  }
+  .form4-table th, .form4-table td {
+    padding: 2px 3px !important;
   }
   .form4-table thead {
     display: table-header-group !important;

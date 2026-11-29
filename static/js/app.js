@@ -1036,7 +1036,7 @@ function formatDriverCell(driverName) {
 
 function formatDestinationCell(destination) {
     if (!destination) return '';
-    return `<div style="text-align:left; padding-left:4px; font-size:9.5pt; line-height:1.15; word-break:break-word;">${destination}</div>`;
+    return `<div style="text-align:left; padding-left:4px; font-size:8.5pt; line-height:1.12; word-break:break-word;">${destination}</div>`;
 }
 
 function generateForm4PageHtml(pageTrips, pageNum, totalPages, data, isLastPage) {
@@ -1148,7 +1148,7 @@ function populateForm4DOM(data) {
     if (!printArea) return;
     
     const trips = data.trips || [];
-    const ROWS_PER_PAGE = 10;
+    const ROWS_PER_PAGE = 8;
     
     if (trips.length <= ROWS_PER_PAGE) {
         // Single Page: Pad rows up to 10
