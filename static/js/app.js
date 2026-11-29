@@ -1147,7 +1147,14 @@ function populateForm4DOM(data) {
     const printArea = document.getElementById("print-area");
     if (!printArea) return;
     
-    const trips = data.trips || [];
+    const trips = [...(data.trips || [])].sort((a, b) => {
+        const dDiff = (a.depart_date || "").localeCompare(b.depart_date || "");
+        if (dDiff !== 0) return dDiff;
+        const tDiff = (a.depart_time || "").localeCompare(b.depart_time || "");
+        if (tDiff !== 0) return tDiff;
+        const mDiff = (a.depart_mileage || 0) - (b.depart_mileage || 0);
+        return mDiff !== 0 ? mDiff : (a.id || 0) - (b.id || 0);
+    }).map((t, idx) => ({ ...t, trip_number: idx + 1 }));
     const ROWS_PER_PAGE = 8;
     
     if (trips.length <= ROWS_PER_PAGE) {

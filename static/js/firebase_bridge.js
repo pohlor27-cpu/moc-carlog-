@@ -547,12 +547,17 @@
 
             trips = await enrichTrips(trips);
 
-            // เรียงลำดับตามวันที่ออกและเวลาออก
+            // เรียงลำดับตามวันที่ออก เวลาออก และเลขไมล์ออก แล้วจัดลำดับเที่ยวใหม่ 1, 2, 3...
             trips.sort((a, b) => {
                 const diff = (a.depart_date || "").localeCompare(b.depart_date || "");
                 if (diff !== 0) return diff;
                 const tDiff = (a.depart_time || "").localeCompare(b.depart_time || "");
-                return tDiff !== 0 ? tDiff : (a.trip_number || 0) - (b.trip_number || 0);
+                if (tDiff !== 0) return tDiff;
+                const mDiff = (a.depart_mileage || 0) - (b.depart_mileage || 0);
+                return mDiff !== 0 ? mDiff : (a.id || 0) - (b.id || 0);
+            });
+            trips.forEach((t, idx) => {
+                t.trip_number = idx + 1;
             });
 
             // แปลงเดือนเป็นภาษาไทย
