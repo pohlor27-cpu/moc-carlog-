@@ -543,30 +543,37 @@
                 return tDiff !== 0 ? tDiff : (a.trip_number || 0) - (b.trip_number || 0);
             });
 
-            // แบ่งหน้า 10 รายการต่อหน้า
-            const pageSize = 10;
-            const pages = [];
-            for (let i = 0; i < trips.length; i += pageSize) {
-                pages.push(trips.slice(i, i + pageSize));
-            }
-            if (pages.length === 0) pages.push([]);
-
             // แปลงเดือนเป็นภาษาไทย
             const parts = month.split("-");
-            const y = parseInt(parts[0]) + 543;
+            const yInt = parseInt(parts[0]) || new Date().getFullYear();
+            const mInt = parseInt(parts[1]) || (new Date().getMonth() + 1);
+            const thaiYear = yInt + 543;
             const thaiMonths = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
-            const monthName = thaiMonths[parseInt(parts[1])] || "";
+            const monthName = thaiMonths[mInt] || "";
+            const prevMInt = mInt === 1 ? 12 : mInt - 1;
+            const prevYBe = mInt === 1 ? thaiYear - 1 : thaiYear;
+            const prevMonthLabel = `${thaiMonths[prevMInt]} ${prevYBe}`;
+
+            const startMileage = trips.length > 0 ? (trips[0].depart_mileage || 0) : (vehicle.current_mileage || 0);
+            const primaryDriverId = vehicle.primary_driver_id || vehicleId;
+            const pDoc = await fbDb.collection("drivers").doc(String(primaryDriverId)).get();
+            const primaryDriverName = pDoc.exists ? pDoc.data().name : "กฤษณพัฒน์ แสงหล้า";
 
             return mockResponse({
-                vehicle: vehicle,
-                month: month,
-                thai_month: `${monthName} ${y}`,
-                total_trips: trips.length,
-                total_distance: total_distance,
-                total_fuel_liters: total_fuel_liters,
-                total_fuel_cost: total_fuel_cost,
-                pages: pages,
-                total_pages: pages.length
+                license_plate: vehicle.license_plate || "ขก 225 นนทบุรี",
+                vehicle_model: vehicle.model || "",
+                month_label: `${monthName} ${thaiYear}`,
+                prev_month_label: prevMonthLabel,
+                month_name: monthName,
+                year_be: thaiYear,
+                start_mileage: startMileage,
+                trips: trips,
+                summary: {
+                    total_trips: trips.length,
+                    total_distance_km: total_distance,
+                    total_fuel_liters: Math.round(total_fuel_liters * 100) / 100,
+                    driver_name: primaryDriverName
+                }
             });
         }
 
@@ -608,9 +615,12 @@
             const month = params.get("month") || new Date().toISOString().slice(0, 7);
 
             // ดึงข้อมูลรถทั้งหมด
-            const vSnap = await fbDb.collection("vehicles").where("is_active", "==", true).get();
+            const vSnap = await fbDb.collection("vehicles").get();
             let vehicles = [];
-            vSnap.forEach(d => vehicles.push(d.data()));
+            vSnap.forEach(d => {
+                const v = d.data();
+                if (v.is_active === true || v.is_active === 1 || v.is_active === undefined) vehicles.push(v);
+            });
             vehicles.sort((a, b) => a.id - b.id);
 
             // ดึงข้อมูลทริปทั้งหมดของเดือนนี้
@@ -661,9 +671,12 @@
             const month = params.get("month") || new Date().toISOString().slice(0, 7);
 
             // ดึง drivers
-            const dSnap = await fbDb.collection("drivers").where("is_active", "==", true).get();
+            const dSnap = await fbDb.collection("drivers").get();
             let drivers = [];
-            dSnap.forEach(d => drivers.push(d.data()));
+            dSnap.forEach(d => {
+                const drv = d.data();
+                if (drv.is_active === true || drv.is_active === 1 || drv.is_active === undefined) drivers.push(drv);
+            });
             drivers.sort((a, b) => a.id - b.id);
 
             // ดึง verification logs ของเดือนนี้
@@ -912,27 +925,38 @@
             });
 
             const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-            const prompt = "Extract the car odometer mileage (integer only, no commas) from this dashboard photo. Return ONLY JSON: {\"mileage\": <number or null>, \"extracted_date\": null, \"extracted_time\": null, \"note\": \"\" }";
-            const gRes = await originalFetch(geminiUrl, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    contents: [{
-                        parts: [
-                            { text: prompt },
-                            { inline_data: { mime_type: file.type || "image/jpeg", data: base64Data } }
-                        ]
-                    }]
-                })
-            });
-            const gJson = await gRes.json();
-            const rawText = gJson?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-            const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-            let parsed = { mileage: null, extracted_date: null, extracted_time: null, note: "ไม่สามารถอ่านเลขไมล์ได้" };
-            if (jsonMatch) {
-                try { parsed = { ...parsed, ...JSON.parse(jsonMatch[0]) }; } catch (_) {}
+            const prompt = "Analyze this car dashboard photo. Extract: 1) odometer mileage (integer only, no commas), 2) date if visible (YYYY-MM-DD, AD year) or null, 3) clock time if visible (24h HH:MM) or null. Return ONLY JSON: {\"mileage\": <number or null>, \"extracted_date\": <string or null>, \"extracted_time\": <string or null>, \"note\": \"\" }";
+            try {
+                const gRes = await originalFetch(geminiUrl, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        contents: [{
+                            parts: [
+                                { text: prompt },
+                                { inline_data: { mime_type: file.type || "image/jpeg", data: base64Data } }
+                            ]
+                        }]
+                    })
+                });
+                const gJson = await gRes.json();
+                const rawText = gJson?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+                const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+                if (jsonMatch) {
+                    const parsed = JSON.parse(jsonMatch[0]);
+                    if (parsed && parsed.mileage) {
+                        return mockResponse({
+                            mileage: parsed.mileage,
+                            extracted_date: parsed.extracted_date || null,
+                            extracted_time: parsed.extracted_time || null,
+                            note: parsed.note || ""
+                        });
+                    }
+                }
+            } catch (ocrErr) {
+                console.warn("[FirebaseBridge] Direct Gemini OCR failed, falling back to Render:", ocrErr);
             }
-            return mockResponse(parsed);
+            return originalFetch("https://moc-carlog.onrender.com/api/ocr/analyze", options);
         }
 
         // Helper constants for Driver Reports & Timesheet
