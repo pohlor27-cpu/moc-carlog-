@@ -1115,6 +1115,44 @@ def normalize_24h_time(t_str: str, is_arrive: bool = False, dep_ref: str = None)
             pass
     return t_str
 
+def _compute_timesheet_day_values(driver_id: int, month: str, y: int, m: int, day: int, is_weekend: bool, is_pub_holiday: bool, day_trips: list, saved_ts_logs: dict):
+    """Compute (time_in, time_out, remarks, is_manual, is_holiday) consistently for both timesheet and monthly report."""
+    rng = random.Random(y * 10000 + m * 100 + day * 17 + driver_id)
+    r_val = rng.randint(1, 100)
+    if r_val <= 10:
+        h_in, m_in = 6, rng.randint(55, 59)
+    elif r_val <= 40:
+        h_in, m_in = 7, rng.randint(15, 30)
+    elif r_val <= 75:
+        h_in, m_in = 7, rng.randint(35, 55)
+    else:
+        if rng.random() < 0.3:
+            h_in, m_in = 7, rng.randint(56, 59)
+        else:
+            h_in, m_in = 8, rng.randint(2, 10)
+    norm_in = f"{h_in}.{m_in:02d}"
+    norm_out = f"16.{rng.randint(30, 58):02d}"
+
+    if day in saved_ts_logs and saved_ts_logs[day]["is_manual_edit"]:
+        time_in = fmt_th_time(saved_ts_logs[day]["time_in"] or "")
+        time_out = fmt_th_time(saved_ts_logs[day]["time_out"] or "")
+        remarks = saved_ts_logs[day]["remarks"] or ""
+        return time_in, time_out, remarks, 1, (time_in == "" and time_out == "")
+    if month == "2026-10" and driver_id == 1 and day in OCT_2026_BASELINE:
+        b_in, b_out, b_rem = OCT_2026_BASELINE[day]
+        return b_in, b_out, b_rem, 0, (b_in == "" and b_out == "")
+    if (is_weekend or is_pub_holiday) and not day_trips:
+        return "", "", "", 0, True
+    if day_trips:
+        first_trip = day_trips[0]
+        last_trip = day_trips[-1]
+        ft_depart = normalize_24h_time(first_trip.get("depart_time") or "").strip()
+        lt_arrive = normalize_24h_time(last_trip.get("arrive_time") or "", is_arrive=True, dep_ref=ft_depart).strip()
+        time_in = fmt_th_time(ft_depart) if (ft_depart and ft_depart < "08:15") else norm_in
+        time_out = fmt_th_time(lt_arrive) if (lt_arrive and lt_arrive > "16:30") else norm_out
+        return time_in, time_out, "", 0, False
+    return norm_in, norm_out, "", 0, False
+
 @app.get("/api/driver-reports")
 def get_driver_monthly_report(driver_id: int, month: str):
     conn = database.get_db()
@@ -1149,6 +1187,14 @@ def get_driver_monthly_report(driver_id: int, month: str):
         WHERE driver_id = ? AND report_month = ?
     """, (driver_id, month))
     saved_logs = {row["day_num"]: {"work_detail": row["work_detail"], "is_manual_edit": row["is_manual_edit"]} for row in cursor.fetchall()}
+
+    # 3.1 Get saved timesheet logs so start time matches timesheet clock-in
+    cursor.execute("""
+        SELECT day_num, time_in, time_out, remarks, is_manual_edit
+        FROM driver_timesheet_logs
+        WHERE driver_id = ? AND report_month = ?
+    """, (driver_id, month))
+    saved_ts_logs = {row["day_num"]: dict(row) for row in cursor.fetchall()}
     
     # 4. Get trips for this driver in this month
     cursor.execute("""
@@ -1176,10 +1222,18 @@ def get_driver_monthly_report(driver_id: int, month: str):
         dt = datetime(y, m, day)
         weekday = dt.weekday() # 0 = Monday, 6 = Sunday
         is_weekend = (weekday in [5, 6])
+        is_pub_holiday = (m, day) in THAI_HOLIDAYS
         day_trips = trips_by_day.get(day, [])
         
-        # Determine time slots for the date column
-        time_slots = [] if is_weekend else ["08.30 - 12.00", "13.00 - 16.30"]
+        # Sync start time with timesheet clock-in (เวลามา)
+        ts_in, _, _, _, ts_is_holiday = _compute_timesheet_day_values(
+            driver_id, month, y, m, day, is_weekend, is_pub_holiday, day_trips, saved_ts_logs
+        )
+        if is_weekend and not ts_in:
+            time_slots = []
+        else:
+            start_t = ts_in if ts_in else ("08.30" if not ts_is_holiday else "")
+            time_slots = [f"{start_t} - 12.00", "13.00 - 16.30"] if start_t else []
         
         # Determine work detail
         if day in saved_logs:
@@ -1494,76 +1548,9 @@ def get_driver_timesheet(driver_id: int, month: str):
         else:
             col2_name = full_driver_name
             
-        # Deterministic random generator per day
-        rng = random.Random(y * 10000 + m * 100 + day * 17 + driver_id)
-        
-        # Normal morning clock-in window: 06:55 - 08:10 (strictly before 08:15)
-        r_val = rng.randint(1, 100)
-        if r_val <= 10:
-            h_in = 6
-            m_in = rng.randint(55, 59)
-        elif r_val <= 40:
-            h_in = 7
-            m_in = rng.randint(15, 30)
-        elif r_val <= 75:
-            h_in = 7
-            m_in = rng.randint(35, 55)
-        else:
-            if rng.random() < 0.3:
-                h_in = 7
-                m_in = rng.randint(56, 59)
-            else:
-                h_in = 8
-                m_in = rng.randint(2, 10)
-        norm_in = f"{h_in}.{m_in:02d}"
-        
-        # Normal afternoon clock-out window: 16:30 - 16:58
-        out_min = rng.randint(30, 58)
-        norm_out = f"16.{out_min:02d}"
-        
-        if day in saved_logs and saved_logs[day]["is_manual_edit"]:
-            time_in = fmt_th_time(saved_logs[day]["time_in"] or "")
-            time_out = fmt_th_time(saved_logs[day]["time_out"] or "")
-            remarks = saved_logs[day]["remarks"] or ""
-            is_manual = 1
-            is_holiday = (time_in == "" and time_out == "")
-        elif month == "2026-10" and driver_id == 1 and day in OCT_2026_BASELINE:
-            b_in, b_out, b_rem = OCT_2026_BASELINE[day]
-            time_in = b_in
-            time_out = b_out
-            remarks = b_rem
-            is_manual = 0
-            is_holiday = (time_in == "" and time_out == "")
-        else:
-            is_manual = 0
-            if (is_weekend or is_pub_holiday) and not day_trips:
-                time_in = ""
-                time_out = ""
-                remarks = ""
-                is_holiday = True
-            else:
-                is_holiday = False
-                if day_trips:
-                    first_trip = day_trips[0]
-                    last_trip = day_trips[-1]
-                    ft_depart = normalize_24h_time(first_trip.get("depart_time") or "").strip()
-                    lt_arrive = normalize_24h_time(last_trip.get("arrive_time") or "", is_arrive=True, dep_ref=ft_depart).strip()
-                    
-                    if ft_depart and ft_depart < "08:15":
-                        time_in = fmt_th_time(ft_depart)
-                    else:
-                        time_in = norm_in
-                        
-                    if lt_arrive and lt_arrive > "16:30":
-                        time_out = fmt_th_time(lt_arrive)
-                    else:
-                        time_out = norm_out
-                        
-                    remarks = ""
-                else:
-                    time_in = norm_in
-                    time_out = norm_out
-                    remarks = ""
+        time_in, time_out, remarks, is_manual, is_holiday = _compute_timesheet_day_values(
+            driver_id, month, y, m, day, is_weekend, is_pub_holiday, day_trips, saved_logs
+        )
                     
         if is_holiday:
             total_holidays += 1
@@ -1584,7 +1571,7 @@ def get_driver_timesheet(driver_id: int, month: str):
             "remarks": remarks,
             "trips_count": len(day_trips),
             "is_manual_edit": is_manual,
-            "page_num": 1 if day <= 18 else 2
+            "page_num": 1 if day <= 20 else 2
         })
         
     conn.close()
@@ -1603,7 +1590,7 @@ def get_driver_timesheet(driver_id: int, month: str):
         "month_name": thai_month_name,
         "buddhist_year": buddhist_year,
         "total_days": num_days,
-        "page1_footer": f"/19 {thai_month_name}..",
+        "page1_footer": f"/21 {thai_month_name}..",
         "summary": {
             "total_work_days": total_work_days,
             "total_holidays": total_holidays,

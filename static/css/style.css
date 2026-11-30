@@ -1492,6 +1492,7 @@ body.printing-form4 #print-driver-report-area {
   .nav-tab-btn {
     padding: 6px 10px;
     font-size: 0.78rem;
+  }
 }
 
 /* =========================================================
@@ -1751,40 +1752,44 @@ body.printing-form4 #print-driver-report-area {
 /* ============================================================ */
 .timesheet-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
-  font-size: 0.95rem;
+  font-size: 0.85rem;
   color: #000;
   background: #ffffff;
 }
 
 .timesheet-table th {
-  border: 1.2px solid #000;
-  padding: 8px 4px;
-  background: #f8fafc;
+  border: 1px solid #000 !important;
+  padding: 7px 3px;
+  background: #ffffff;
   font-weight: 700;
   text-align: center;
   color: #000;
+  white-space: nowrap;
 }
 
 .timesheet-table td {
-  border: 1.2px solid #000;
-  padding: 6px 6px;
+  border: 1px solid #000 !important;
+  padding: 5px 5px;
   vertical-align: middle;
 }
 
 .timesheet-table tr.row-weekend td {
-  background: #f8fafc;
-  color: #475569;
+  background: #ffffff;
+  color: #000000;
 }
 
 .timesheet-time-input {
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   border: 1px solid #cbd5e1;
   border-radius: 4px;
-  padding: 4px 6px;
+  padding: 3px 4px;
   font-family: inherit;
-  font-size: 0.95rem;
-  font-weight: 700;
+  font-size: 0.85rem;
+  font-weight: 600;
   text-align: center;
   color: #0f172a;
   background: #ffffff;
@@ -1798,11 +1803,13 @@ body.printing-form4 #print-driver-report-area {
 
 .timesheet-remarks-input {
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   border: 1px solid #cbd5e1;
   border-radius: 4px;
-  padding: 4px 8px;
+  padding: 3px 5px;
   font-family: inherit;
-  font-size: 0.88rem;
+  font-size: 0.82rem;
   color: #334155;
   background: #ffffff;
 }
@@ -1864,23 +1871,25 @@ body.printing-driver-report #print-driver-timesheet-area {
 
   .timesheet-print-table {
     width: 100% !important;
+    table-layout: fixed !important;
     border-collapse: collapse !important;
     font-size: 10pt !important;
     line-height: 1.2 !important;
   }
 
   .timesheet-print-table th {
-    border: 1pt solid #000000 !important;
+    border: 0.75pt solid #000000 !important;
     padding: 4px 2px !important;
     background: #ffffff !important;
     font-weight: bold !important;
     text-align: center !important;
+    white-space: nowrap !important;
   }
 
   .timesheet-print-table td {
-    border: 1pt solid #000000 !important;
-    padding: 3px 4px !important;
+    border: 0.75pt solid #000000 !important;
+    padding: 2px 5px !important;
     vertical-align: middle !important;
-    height: 27px !important;
+    height: 30px !important;
   }
 }

@@ -278,6 +278,7 @@
             }, { merge: true });
 
             return mockResponse({
+                status: "success",
                 success: true,
                 message: `บันทึกการเดินทางออกสำเร็จ (ลำดับที่ ${trip_number})`,
                 trip_id: newId,
@@ -1017,6 +1018,36 @@
         function pad2(n) { return String(n).padStart(2, "0"); }
 
         // 21. Driver Reports (GET, Save, Reset)
+        function computeTimesheetDayValues(driverId, month, y, m, day, isWeekend, isPubHoliday, dayTrips, savedTsLogs) {
+            const seed = (y * 10000 + m * 100 + day * 17 + driverId);
+            const normInH = (seed % 10 === 0) ? 6 : ((seed % 3 === 0) ? 8 : 7);
+            const normInM = normInH === 6 ? (55 + (seed % 5)) : (normInH === 8 ? (2 + (seed % 8)) : (15 + (seed % 40)));
+            const normIn = `${normInH}.${pad2(normInM)}`;
+            const normOut = `16.${pad2(30 + (seed % 28))}`;
+
+            if (savedTsLogs[day] && savedTsLogs[day].is_manual_edit) {
+                const timeIn = fmtThTime(savedTsLogs[day].time_in || "");
+                const timeOut = fmtThTime(savedTsLogs[day].time_out || "");
+                const remarks = savedTsLogs[day].remarks || "";
+                return { timeIn, timeOut, remarks, isManual: 1, isHoliday: (timeIn === "" && timeOut === "") };
+            }
+            if (month === "2026-10" && driverId === 1 && OCT_2026_BASELINE[day]) {
+                const [timeIn, timeOut, remarks] = OCT_2026_BASELINE[day];
+                return { timeIn, timeOut, remarks, isManual: 0, isHoliday: (timeIn === "" && timeOut === "") };
+            }
+            if ((isWeekend || isPubHoliday) && dayTrips.length === 0) {
+                return { timeIn: "", timeOut: "", remarks: "", isManual: 0, isHoliday: true };
+            }
+            if (dayTrips.length > 0) {
+                const ftDepart = (dayTrips[0].depart_time || "").slice(0, 5);
+                const ltArrive = (dayTrips[dayTrips.length - 1].arrive_time || "").slice(0, 5);
+                const timeIn = (ftDepart && ftDepart < "08:15") ? fmtThTime(ftDepart) : normIn;
+                const timeOut = (ltArrive && ltArrive > "16:30") ? fmtThTime(ltArrive) : normOut;
+                return { timeIn, timeOut, remarks: "", isManual: 0, isHoliday: false };
+            }
+            return { timeIn: normIn, timeOut: normOut, remarks: "", isManual: 0, isHoliday: false };
+        }
+
         if (path === "/api/driver-reports" && method === "GET") {
             const driverId = parseInt(params.get("driver_id") || "1");
             const now = new Date();
@@ -1029,9 +1060,10 @@
             const buddhistYear = y + 543;
             const thaiMonthStr = `${THAI_MONTH_NAMES[m]} ${buddhistYear}`;
 
-            const [dDoc, logsSnap, tripsSnap, settings, { vMap }] = await Promise.all([
+            const [dDoc, logsSnap, tsLogsSnap, tripsSnap, settings, { vMap }] = await Promise.all([
                 fbDb.collection("drivers").doc(String(driverId)).get(),
                 fbDb.collection("driver_monthly_logs").where("report_month", "==", month).get(),
+                fbDb.collection("driver_timesheet_logs").where("report_month", "==", month).get(),
                 fbDb.collection("trips").where("month_year", "==", month).get(),
                 getFirestoreSettings(),
                 getVehicleAndDriverMaps()
@@ -1045,6 +1077,14 @@
                 const l = doc.data();
                 if (Number(l.driver_id) === driverId) {
                     savedLogs[l.day_num] = l;
+                }
+            });
+
+            const savedTsLogs = {};
+            tsLogsSnap.forEach(doc => {
+                const l = doc.data();
+                if (Number(l.driver_id) === driverId) {
+                    savedTsLogs[l.day_num] = l;
                 }
             });
 
@@ -1067,8 +1107,16 @@
                 const dt = new Date(y, m - 1, day);
                 const jsDay = dt.getDay(); // 0=Sun, 6=Sat
                 const isWeekend = (jsDay === 0 || jsDay === 6);
+                const isPubHoliday = Boolean(THAI_HOLIDAYS[`${m}-${day}`]);
                 const dayTrips = tripsByDay[day] || [];
-                const timeSlots = isWeekend ? [] : ["08.30 - 12.00", "13.00 - 16.30"];
+                const { timeIn: tsIn, isHoliday: tsIsHoliday } = computeTimesheetDayValues(
+                    driverId, month, y, m, day, isWeekend, isPubHoliday, dayTrips, savedTsLogs
+                );
+                let timeSlots = [];
+                if (!(isWeekend && !tsIn)) {
+                    const startT = tsIn || (!tsIsHoliday ? "08.30" : "");
+                    if (startT) timeSlots = [`${startT} - 12.00`, "13.00 - 16.30"];
+                }
 
                 let workDetail = "";
                 let isManual = 0;
@@ -1224,33 +1272,9 @@
                 else if (jsDay === 0) col2Name = "วันอาทิตย์";
                 else if (isPubHoliday) col2Name = "วันหยุดนักขัตฤกษ์";
 
-                const seed = (y * 10000 + m * 100 + day * 17 + driverId);
-                const normInH = (seed % 10 === 0) ? 6 : ((seed % 3 === 0) ? 8 : 7);
-                const normInM = normInH === 6 ? (55 + (seed % 5)) : (normInH === 8 ? (2 + (seed % 8)) : (15 + (seed % 40)));
-                const normIn = `${normInH}.${pad2(normInM)}`;
-                const normOut = `16.${pad2(30 + (seed % 28))}`;
-
-                let timeIn = "", timeOut = "", remarks = "", isManual = 0, isHoliday = false;
-                if (savedLogs[day] && savedLogs[day].is_manual_edit) {
-                    timeIn = fmtThTime(savedLogs[day].time_in || "");
-                    timeOut = fmtThTime(savedLogs[day].time_out || "");
-                    remarks = savedLogs[day].remarks || "";
-                    isManual = 1;
-                    isHoliday = (timeIn === "" && timeOut === "");
-                } else if (month === "2026-10" && driverId === 1 && OCT_2026_BASELINE[day]) {
-                    [timeIn, timeOut, remarks] = OCT_2026_BASELINE[day];
-                    isHoliday = (timeIn === "" && timeOut === "");
-                } else if ((isWeekend || isPubHoliday) && dayTrips.length === 0) {
-                    isHoliday = true;
-                } else if (dayTrips.length > 0) {
-                    const ftDepart = (dayTrips[0].depart_time || "").slice(0, 5);
-                    const ltArrive = (dayTrips[dayTrips.length - 1].arrive_time || "").slice(0, 5);
-                    timeIn = (ftDepart && ftDepart < "08:15") ? fmtThTime(ftDepart) : normIn;
-                    timeOut = (ltArrive && ltArrive > "16:30") ? fmtThTime(ltArrive) : normOut;
-                } else {
-                    timeIn = normIn;
-                    timeOut = normOut;
-                }
+                const { timeIn, timeOut, remarks, isManual, isHoliday } = computeTimesheetDayValues(
+                    driverId, month, y, m, day, isWeekend, isPubHoliday, dayTrips, savedLogs
+                );
 
                 if (isHoliday) totalHolidays++; else totalWorkDays++;
                 daysData.push({
@@ -1267,7 +1291,7 @@
                     remarks: remarks,
                     trips_count: dayTrips.length,
                     is_manual_edit: isManual,
-                    page_num: day <= 18 ? 1 : 2
+                    page_num: day <= 20 ? 1 : 2
                 });
             }
 
@@ -1287,7 +1311,7 @@
                 month_name: thaiMonthName,
                 buddhist_year: buddhistYear,
                 total_days: numDays,
-                page1_footer: `/19 ${thaiMonthName}..`,
+                page1_footer: `/21 ${thaiMonthName}..`,
                 summary: { total_work_days: totalWorkDays, total_holidays: totalHolidays, total_leave_days: 0, total_absent_days: 0 },
                 days: daysData
             });

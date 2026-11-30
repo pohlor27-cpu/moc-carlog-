@@ -329,9 +329,14 @@ function renderActiveTrips() {
                     📍 <strong>ไป:</strong> ${trip.destination} | ออก: ${trip.depart_time} น. (ไมล์: ${trip.depart_mileage.toLocaleString()})
                 </div>
             </div>
-            <button class="btn-finish-trip" onclick="openArriveModal(${trip.id})">
-                🏁 บันทึกกลับถึง สนง.
-            </button>
+            <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                <button class="btn-finish-trip" onclick="openArriveModal(${trip.id})">
+                    🏁 บันทึกกลับถึง สนง.
+                </button>
+                <button type="button" onclick="deleteTrip(${trip.id})" title="ลบรายการที่ค้าง/ซ้ำ" style="padding: 10px 12px; border-radius: 10px; border: 1px solid #fecaca; background: #fee2e2; color: #dc2626; font-weight: 700; font-size: 0.9rem; cursor: pointer;">
+                    🗑️ ลบ
+                </button>
+            </div>
         </div>
     `).join("");
 }
@@ -2618,16 +2623,17 @@ function renderDriverPerformanceReport(data) {
         
         // Date & Time slots formatting
         let dateCellHtml = '';
-        if (d.is_weekend) {
+        if (d.is_weekend && (!d.time_slots || d.time_slots.length === 0)) {
             dateCellHtml = `
                 <div style="font-size: 1.25rem; font-weight: 800; color: #64748b;">${d.day_num}</div>
                 <div style="font-size: 0.78rem; font-weight: 600; color: #94a3b8; margin-top: 2px;">(${d.weekday_name})</div>
             `;
         } else {
+            const slots = (d.time_slots && d.time_slots.length > 0) ? d.time_slots : ["08.30 - 12.00", "13.00 - 16.30"];
+            const slotsHtml = slots.map(s => `<div style="font-size: 0.8rem; font-weight: 600; color: #475569; line-height: 1.3; white-space: nowrap;">${escapeHtml(s)}</div>`).join('');
             dateCellHtml = `
                 <div style="font-size: 1.25rem; font-weight: 800; color: #0f172a; margin-bottom: 3px;">${d.day_num}</div>
-                <div style="font-size: 0.8rem; font-weight: 600; color: #475569; line-height: 1.3; white-space: nowrap;">08.30 - 12.00</div>
-                <div style="font-size: 0.8rem; font-weight: 600; color: #475569; line-height: 1.3; white-space: nowrap;">13.00 - 16.30</div>
+                ${slotsHtml}
             `;
         }
         
@@ -2688,13 +2694,14 @@ function renderPrintDriverReport(data) {
     if (printTbody) {
         printTbody.innerHTML = data.days.map(d => {
             let printDateHtml = '';
-            if (d.is_weekend) {
+            if (d.is_weekend && (!d.time_slots || d.time_slots.length === 0)) {
                 printDateHtml = `<div style="font-size: 11pt; font-weight: bold;">${d.day_num}</div>`;
             } else {
+                const slots = (d.time_slots && d.time_slots.length > 0) ? d.time_slots : ["08.30 - 12.00", "13.00 - 16.30"];
+                const slotsHtml = slots.map(s => `<div style="font-size: 8pt; font-weight: normal; line-height: 1.2; white-space: nowrap;">${escapeHtml(s)}</div>`).join('');
                 printDateHtml = `
                     <div style="font-size: 11pt; font-weight: bold; margin-bottom: 1px;">${d.day_num}</div>
-                    <div style="font-size: 8pt; font-weight: normal; line-height: 1.2; white-space: nowrap;">08.30 - 12.00</div>
-                    <div style="font-size: 8pt; font-weight: normal; line-height: 1.2; white-space: nowrap;">13.00 - 16.30</div>
+                    ${slotsHtml}
                 `;
             }
             
@@ -3577,9 +3584,9 @@ function renderDriverTimesheet(data) {
     if (sumAbsent) sumAbsent.textContent = data.summary.total_absent_days;
     if (sumTotal) sumTotal.textContent = data.total_days;
     
-    // Split into Page 1 (days 1-18) and Page 2 (days 19-end)
-    const p1Days = data.days.filter(d => d.day_num <= 18);
-    const p2Days = data.days.filter(d => d.day_num > 18);
+    // Split into Page 1 (days 1-20) and Page 2 (days 21-end)
+    const p1Days = data.days.filter(d => d.day_num <= 20);
+    const p2Days = data.days.filter(d => d.day_num > 20);
     
     const tbodyP1 = document.getElementById("interactive-timesheet-tbody-p1");
     const tbodyP2 = document.getElementById("interactive-timesheet-tbody-p2");
@@ -3591,30 +3598,26 @@ function renderDriverTimesheet(data) {
         if (isVacant) {
             return `
                 <tr ${rowBg} data-day="${d.day_num}">
-                    <td style="text-align: center; font-weight: 700; color: #1e293b;">${d.thai_date_str}</td>
-                    <td style="text-align: center; color: #475569; font-weight: 600;">${d.col2_name}</td>
-                    <td style="text-align: center; color: #94a3b8; background: #fafafa;"></td>
-                    <td style="text-align: center; color: #94a3b8;">-</td>
-                    <td style="text-align: center; color: #94a3b8; background: #fafafa;"></td>
-                    <td style="text-align: center; color: #94a3b8;">-</td>
-                    <td style="color: #64748b; font-size: 0.88rem;">${d.remarks || ''}</td>
+                    <td style="text-align: left; padding-left: 8px; font-weight: 700; color: #000; white-space: nowrap; font-size: 0.84rem;">${d.thai_date_str}</td>
+                    <td style="text-align: left; padding-left: 8px; font-weight: 700; color: #000; white-space: nowrap; font-size: 0.84rem;">${d.col2_name}</td>
+                    <td style="text-align: center;"></td>
+                    <td style="text-align: center;"></td>
+                    <td style="text-align: center;"></td>
+                    <td style="text-align: center;"></td>
+                    <td style="color: #000; font-size: 0.82rem;">${d.remarks || ''}</td>
                 </tr>
             `;
         }
         
         return `
             <tr data-day="${d.day_num}">
-                <td style="text-align: center; font-weight: 700; color: #0f172a;">${d.thai_date_str}</td>
-                <td style="text-align: center; font-weight: 600; color: #1e293b;">${d.col2_name}</td>
-                <td style="text-align: center; color: #94a3b8; font-size: 0.82rem; background: #fafafa;">
-                    <span style="border-bottom: 1px dotted #94a3b8; display: inline-block; width: 85%; height: 16px;"></span>
-                </td>
+                <td style="text-align: left; padding-left: 8px; font-weight: 400; color: #000; white-space: nowrap; font-size: 0.84rem;">${d.thai_date_str}</td>
+                <td style="text-align: left; padding-left: 8px; font-weight: 400; color: #000; white-space: nowrap; font-size: 0.84rem;">${d.col2_name}</td>
+                <td style="text-align: center;"></td>
                 <td>
                     <input type="text" class="timesheet-time-input ts-in" data-day="${d.day_num}" value="${d.time_in || ''}" placeholder="07.45">
                 </td>
-                <td style="text-align: center; color: #94a3b8; font-size: 0.82rem; background: #fafafa;">
-                    <span style="border-bottom: 1px dotted #94a3b8; display: inline-block; width: 85%; height: 16px;"></span>
-                </td>
+                <td style="text-align: center;"></td>
                 <td>
                     <input type="text" class="timesheet-time-input ts-out" data-day="${d.day_num}" value="${d.time_out || ''}" placeholder="16.45">
                 </td>
@@ -3658,8 +3661,9 @@ function renderPrintDriverTimesheet(data) {
     if (printSumAbsent) printSumAbsent.textContent = data.summary.total_absent_days;
     if (printSumTotal) printSumTotal.textContent = data.total_days;
     
-    const p1Days = data.days.filter(d => d.day_num <= 18);
-    const p2Days = data.days.filter(d => d.day_num > 18);
+    const isBlankPrint = document.getElementById("timesheet-blank-print")?.checked || false;
+    const p1Days = data.days.filter(d => d.day_num <= 20);
+    const p2Days = data.days.filter(d => d.day_num > 20);
     
     const printTbodyP1 = document.getElementById("print-timesheet-tbody-p1");
     const printTbodyP2 = document.getElementById("print-timesheet-tbody-p2");
@@ -3669,26 +3673,26 @@ function renderPrintDriverTimesheet(data) {
         if (isVacant) {
             return `
                 <tr style="background: #ffffff; color: #000000;">
-                    <td style="text-align: center; font-weight: bold;">${d.thai_date_str}</td>
-                    <td style="text-align: center; font-weight: bold;">${d.col2_name}</td>
+                    <td style="text-align: left; padding-left: 6px; font-weight: bold; white-space: nowrap; font-size: 9.8pt;">${d.thai_date_str}</td>
+                    <td style="text-align: left; padding-left: 6px; font-weight: bold; white-space: nowrap; font-size: 9.8pt;">${d.col2_name}</td>
                     <td style="text-align: center;"></td>
                     <td style="text-align: center;"></td>
                     <td style="text-align: center;"></td>
                     <td style="text-align: center;"></td>
-                    <td style="font-size: 8.5pt;">${escapeHtml(d.remarks || '')}</td>
+                    <td style="font-size: 8.5pt;">${isBlankPrint ? '' : escapeHtml(d.remarks || '')}</td>
                 </tr>
             `;
         }
         
         return `
-            <tr>
-                <td style="text-align: center; font-weight: bold;">${d.thai_date_str}</td>
-                <td style="text-align: center;">${d.col2_name}</td>
+            <tr style="background: #ffffff; color: #000000;">
+                <td style="text-align: left; padding-left: 6px; font-weight: normal; white-space: nowrap; font-size: 9.8pt;">${d.thai_date_str}</td>
+                <td style="text-align: left; padding-left: 6px; font-weight: normal; white-space: nowrap; font-size: 9.8pt;">${d.col2_name}</td>
                 <td style="text-align: center;"></td>
-                <td style="text-align: center; font-weight: bold;">${d.time_in || ''}</td>
+                <td style="text-align: center; font-weight: normal; font-size: 9.8pt;">${isBlankPrint ? '' : (d.time_in || '')}</td>
                 <td style="text-align: center;"></td>
-                <td style="text-align: center; font-weight: bold;">${d.time_out || ''}</td>
-                <td style="font-size: 8.5pt;">${escapeHtml(d.remarks || '')}</td>
+                <td style="text-align: center; font-weight: normal; font-size: 9.8pt;">${isBlankPrint ? '' : (d.time_out || '')}</td>
+                <td style="font-size: 8.5pt;">${isBlankPrint ? '' : escapeHtml(d.remarks || '')}</td>
             </tr>
         `;
     };
