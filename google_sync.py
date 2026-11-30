@@ -248,7 +248,7 @@ def restore_from_sheets():
             if last:
                 m = last["arrive_mileage"] if last["arrive_mileage"] else last["depart_mileage"]
                 if m:
-                    cursor.execute("UPDATE vehicles SET current_mileage = ? WHERE id = ?", (m, v["id"]))
+                    cursor.execute("UPDATE vehicles SET current_mileage = MAX(COALESCE(current_mileage, 0), ?) WHERE id = ?", (m, v["id"]))
 
         conn.commit()
         conn.close()

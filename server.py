@@ -200,8 +200,13 @@ def sync_vehicle_mileage(cursor, vehicle_id: int):
     if last_trip:
         latest = last_trip["arrive_mileage"] if last_trip["arrive_mileage"] else last_trip["depart_mileage"]
         if latest is not None and latest > 0:
-            cursor.execute("UPDATE vehicles SET current_mileage = ? WHERE id = ?", (latest, vehicle_id))
-            return latest
+            cursor.execute("SELECT current_mileage FROM vehicles WHERE id = ?", (vehicle_id,))
+            v_row = cursor.fetchone()
+            cur_m = (v_row["current_mileage"] or 0) if v_row else 0
+            best = max(cur_m, latest)
+            if best != cur_m:
+                cursor.execute("UPDATE vehicles SET current_mileage = ? WHERE id = ?", (best, vehicle_id))
+            return best
     return None
 
 @app.get("/api/vehicles")
